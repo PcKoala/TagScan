@@ -23,10 +23,10 @@ Expo SDK 58 · React Native 0.88 · React 19 · TypeScript (strict) · Expo Rout
 ```
 src/app/                 routes only
   _layout.tsx            fonts, providers (Preferences, ScanDraft), root Stack
-  (tabs)/                index (Home), history, profile; custom BottomNav
+  (tabs)/                index (Home), history, saved, profile; custom BottomNav (Scan centered)
   scan/                  index (Choose Category) → camera → review → details → scanning → result
   result/[id].tsx        stored result (from Home, History, Saved)
-  saved.tsx, foundation.tsx (design reference, not linked)
+  foundation.tsx (design reference, not linked)
 src/theme/               colors, typography, layout (spacing, radius, shadows, breakpoints), motion
 src/components/ui/       Text, Button, Card, Input, Chip, Badge, IconButton, EmptyState, Skeleton,
                          SectionHeader, ListGroup/ListRow, Toast, GradientFill, PressableScale

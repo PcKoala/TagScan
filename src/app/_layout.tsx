@@ -53,7 +53,6 @@ export default function RootLayout() {
               <Stack.Screen name="(tabs)" />
               {/* The scan flow opens as its own modal stack: camera / upload → review → details → … */}
               <Stack.Screen name="scan" options={{ presentation: 'fullScreenModal', animation: 'slide_from_bottom' }} />
-              <Stack.Screen name="saved" />
               <Stack.Screen name="result/[id]" />
               <Stack.Screen name="foundation" />
             </Stack>

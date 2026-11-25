@@ -1,6 +1,6 @@
 import { router } from 'expo-router';
 import type { BottomTabBarProps } from 'expo-router/js-tabs';
-import { History, House, ScanLine, UserRound, type LucideIcon } from 'lucide-react-native';
+import { Bookmark, History, House, ScanLine, UserRound, type LucideIcon } from 'lucide-react-native';
 import { useEffect } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import Animated, {
@@ -18,16 +18,17 @@ import { useScanDraft } from '@/state/ScanDraftContext';
 import { colors, fonts, motion, palette, radius, shadows, spacing } from '@/theme';
 
 /** Tab routes, in display order. "scan" isn't a tab: it opens the scan flow as a modal stack. */
-const items: { key: 'index' | 'scan' | 'history' | 'profile'; label: string; icon: LucideIcon }[] = [
+const items: { key: 'index' | 'scan' | 'history' | 'saved' | 'profile'; label: string; icon: LucideIcon }[] = [
   { key: 'index', label: 'Home', icon: House },
-  { key: 'scan', label: 'Scan', icon: ScanLine },
   { key: 'history', label: 'History', icon: History },
+  { key: 'scan', label: 'Scan', icon: ScanLine },
+  { key: 'saved', label: 'Saved', icon: Bookmark },
   { key: 'profile', label: 'Profile', icon: UserRound },
 ];
 
 export const BOTTOM_NAV_HEIGHT = 64;
 
-/** Custom bottom navigation: Home · Scan (highlighted) · History · Profile. */
+/** Custom bottom navigation: Home · History · Scan (highlighted, centered) · Saved · Profile. */
 export function BottomNav({ state, emitter, navigateToTab, insets }: BottomTabBarProps) {
   const activeName = state.routes[state.index]?.name;
   const { reset } = useScanDraft();

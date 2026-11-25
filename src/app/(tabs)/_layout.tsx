@@ -3,8 +3,8 @@ import { BottomNav } from '@/components/navigation/BottomNav';
 import { colors } from '@/theme';
 
 /**
- * Tab shell. Only Home, History and Profile are tabs. The center Scan button
- * in BottomNav opens the `/scan` modal stack, and Saved is a pushed screen.
+ * Tab shell: Home, History, Saved and Profile. The center Scan button in
+ * BottomNav opens the `/scan` modal stack.
  */
 export default function TabsLayout() {
   return (
@@ -18,6 +18,7 @@ export default function TabsLayout() {
     >
       <Tabs.Screen name="index" options={{ title: 'Home' }} />
       <Tabs.Screen name="history" options={{ title: 'History' }} />
+      <Tabs.Screen name="saved" options={{ title: 'Saved' }} />
       <Tabs.Screen name="profile" options={{ title: 'Profile' }} />
     </Tabs>
   );

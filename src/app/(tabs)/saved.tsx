@@ -9,15 +9,14 @@ import { Card } from '@/components/ui/Card';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { useScans } from '@/hooks/useScans';
 
-/** Saved scans: the same list as History, filtered to saved items. It's a pushed screen, not a tab. */
+/** Saved scans: the same list as History, filtered to saved items. A tab next to Scan. */
 export default function SavedScreen() {
   const { scans, loading } = useScans();
   const saved = useMemo(() => scans.filter((s) => s.saved), [scans]);
 
   return (
-    <Screen edges={['top', 'bottom']}>
+    <Screen>
       <ScreenHeader
-        back
         title="Saved"
         subtitle={loading ? 'Loading…' : saved.length ? `${saved.length} items you're keeping an eye on` : undefined}
       />
