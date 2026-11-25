@@ -1,0 +1,74 @@
+# TagScan: project guide
+
+TagScan is a **mobile app** (Expo / React Native, iOS-first, Android supported) that estimates the secondhand value of an item: photo → category → description and defects → price reference. Slogan: "Scan. Compare. Know."
+It gives a **price reference, never a guaranteed price**, and it is **not a marketplace** (no buying or selling).
+Phase 01 runs entirely on **mock data**: no AI, marketplace APIs, backend or auth yet.
+
+More detail: `docs/ARCHITECTURE.md` (decisions) and `AGENTS.md` (Expo rules: use `npx expo install`, never edit `ios/` or `android/`).
+
+## Workflow rules
+- **Don't read or analyze the whole codebase.** Open only the files the task touches and their direct imports. Use this file to find them.
+- Before editing, state briefly which files change and why.
+- Reuse existing components, tokens and architecture. Don't rebuild working features or refactor unasked.
+- Preserve Concept A (Clean Blue). Don't redesign unless asked.
+- After a task: `npx tsc --noEmit` and `npx expo lint` (add `npx expo-doctor` after dependency changes).
+- Install packages only with `npx expo install`, and avoid new dependencies.
+- Update this file only when feature status or key decisions change. Keep it short.
+- Verification: Expo Web screenshots are **not** device verification, so say which one was used. On iPhone, text size (`fontScale`) and Display Zoom (320pt) matter.
+
+## Stack
+Expo SDK 58 · React Native 0.88 · React 19 · TypeScript (strict) · Expo Router (`src/app`, typed routes) · Reanimated 4 · react-native-svg · lucide-react-native · Inter (`@expo-google-fonts`, 4 weights) · expo-camera · expo-image-picker · AsyncStorage. Styling is plain `StyleSheet` with typed tokens (no Tailwind). Path alias `@/*` → `src/*`.
+
+## Folder map
+```
+src/app/                 routes only
+  _layout.tsx            fonts, providers (Preferences, ScanDraft), root Stack
+  (tabs)/                index (Home), history, profile; custom BottomNav
+  scan/                  index (Choose Category) → camera → review → details → scanning → result
+  result/[id].tsx        stored result (from Home, History, Saved)
+  saved.tsx, foundation.tsx (design reference, not linked)
+src/theme/               colors, typography, layout (spacing, radius, shadows, breakpoints), motion
+src/components/ui/       Text, Button, Card, Input, Chip, Badge, IconButton, EmptyState, Skeleton,
+                         SectionHeader, ListGroup/ListRow, Toast, GradientFill, PressableScale
+src/components/{brand,layout,navigation,dashboard,scan,result,profile,motion}/
+src/domain/              categories/ (configs + types), scan.ts (ScanRecord, PriceResult, ItemSubmission)
+src/data/                scanRepository.ts (local + AsyncStorage), mockScans.ts, market/ (catalog, conditionRules, estimator)
+src/state/               ScanDraftContext, PreferencesContext
+src/hooks/               useScans/useScan, useResponsive (width, textWidth, gutter)
+src/lib/                 format (Rp5.400.000), dates, pickImage
+```
+
+## Design system (Concept A, Clean Blue)
+- Colors: navy `#102A56`, primary `#2563EB`, light `#60A5FA`, pale `#DBEAFE`, background `#F8FAFC`, white, text `#1E293B`, muted `#64748B`. Use semantic `colors.*`, never raw hex.
+- Light surfaces. **One navy gradient "hero"** per screen (Home scan card, Result price card). Blue only for actions and highlights.
+- Inter only. Set `fontFamily` per weight, never `fontWeight`. All text goes through `<Text variant color>`.
+- Rounded cards (radius 14–24) with soft navy-tinted `boxShadow`. Shadowed cards with `overflow:hidden` need an outer shadow wrapper.
+- Motion tokens (150/250/400ms, `bezier(.2,.8,.2,1)`), press scale 0.97, `Reveal` fade-up stagger, infinity loader. Always respect reduce motion.
+- Layout rules: no fixed heights on text containers (use `minHeight`). Breakpoints use `textWidth` (width ÷ fontScale). Dense cards cap `maxFontSizeMultiplier` at 1.2. Prices never shrink: rows stack instead.
+
+## Main flows
+- **Home**: greeting, scan hero (Take photo / Upload), stat cards (→ History / Saved), recent scans (→ result).
+- **Scan**: Choose Category (nothing pre-selected unless a Profile default is set; `mode=gallery`, `change=1`) → Camera (permissions, flip, torch, gallery) or library → Review (retake, replace, remove) → Item Description (shared fields + category `itemForm.extraFields`; defects required) → Scanning (simulated 5.5–7.5 s, stages, %) → Result.
+- **Result**: range / average / recommended, product info, condition (rule-based, not AI), simulated Tokopedia-first listings (no URLs; "View listing" opens a demo sheet), data transparency, Save (dedup) / Done.
+- **History**: filters by category, grouped by date, swipe right to delete (5 s Undo). **Saved**: the same list, filtered. **Profile**: name and email, notifications, default category, reset (AsyncStorage).
+
+## Key decisions
+- **Categories are config** (`domain/categories/*`: `itemForm`, `productTypes`, `research`). Adding one = a new file + register in `index.ts` (+ optional baselines in `data/market/catalog.ts`).
+- The category is **chosen by the user and never inferred**. The estimator matches only within it.
+- Screens use `scanRepository` / `PriceEstimator` interfaces only, so real backend or AI can drop in.
+- Mock data is clearly labelled as simulated. **Never invent marketplace URLs.**
+- `ScanDraft.id` = record id. Re-runs upsert, so History gets no duplicates.
+- **Logo** is the original box illustration. `assets/images/logo.png` is a transparent cut-out of `logo.jpg` (only the flat backdrop connected to the edge removed). Shown via `LogoMark`/`Logo` with `contain`. Never redraw it. App icons are generated from it.
+- **Animated intro** (`components/brand/AnimatedSplash.tsx`) plays over Home on every cold start (~2.7 s, blue `#60A5FA`): pop → shrink → keyframe bounce → hold → a circle in `colors.background` grows from the centre over the whole screen. Hands over from the native splash (same blue, same tiny logo).
+- **History delete**: swipe a card right → red Delete (`ui/SwipeToDeleteRow`, gesture-handler v3 pan with `failOffsetY`). `scanRepository.remove/restore` persist at once (seed scans via `deletedSeedIds`); `useScanDeletion` adds optimistic hide + 5 s Undo snackbar (`Toast` `action`). Saved is the same record's flag, so it syncs automatically.
+- `GradientFill` measures its parent (`onLayout`) because `100%` SVG sizing didn't resize on iOS.
+
+## Status
+**Done:** design system, Home, Choose Category, camera and upload, review, Item Description (category-driven), infinity loading, mock estimator, Result, Save, History, Saved, Profile/Settings, responsive and Dynamic Type handling.
+**Pending / known issues:**
+- Photos are temporary URIs (may vanish after restart). A fix needs `expo-file-system`, which hasn't been approved.
+- Item Description "+" adds up to 5 extra photos from the library (multi-select). Recognition is text-only (the photo isn't analyzed).
+- The notifications toggle only stores the setting.
+- Not yet verified on a physical iPhone by the assistant (web screenshots only).
+- Future phases: real AI recognition, live marketplace research (Tokopedia first), Supabase/auth.
+- `MOCK_EMPTY` in `data/scanRepository.ts` previews the empty states.
