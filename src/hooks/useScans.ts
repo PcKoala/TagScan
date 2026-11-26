@@ -20,9 +20,12 @@ export function useScans(): ScansState {
   useEffect(() => {
     let active = true;
     const load = () =>
-      Promise.all([scanRepository.list(), scanRepository.stats()]).then(([scans, stats]) => {
-        if (active) setState({ scans, stats, loading: false });
-      });
+      Promise.all([scanRepository.list(), scanRepository.stats()])
+        .then(([scans, stats]) => {
+          if (active) setState({ scans, stats, loading: false });
+        })
+        // Offline / server error: stop the skeletons, keep what was shown.
+        .catch(() => active && setState((s) => ({ ...s, loading: false })));
     load();
     const unsubscribe = scanRepository.subscribe(load);
     return () => {
@@ -43,12 +46,15 @@ export function useScan(id: string | undefined) {
     if (!id) return;
     let active = true;
     const load = () =>
-      scanRepository.get(id).then((r) => {
-        if (active) {
-          setScan(r);
-          setLoading(false);
-        }
-      });
+      scanRepository
+        .get(id)
+        .then((r) => {
+          if (active) {
+            setScan(r);
+            setLoading(false);
+          }
+        })
+        .catch(() => active && setLoading(false));
     load();
     const unsubscribe = scanRepository.subscribe(load);
     return () => {

@@ -2,7 +2,7 @@
 
 TagScan is a **mobile app** (Expo / React Native, iOS-first, Android supported) that estimates the secondhand value of an item: photo → category → description and defects → price reference. Slogan: "Scan. Compare. Know."
 It gives a **price reference, never a guaranteed price**, and it is **not a marketplace** (no buying or selling).
-Phase 01 runs entirely on **mock data**: no AI, marketplace APIs, backend or auth yet.
+Price estimates are still **mock / simulated** (no AI or marketplace APIs). **Supabase** is live: email auth (login on demand), profiles/preferences sync, and **scans stored per user in `public.scans` + private `scan-photos` bucket**, created only by the `analyze-scan` Edge Function.
 
 More detail: `docs/ARCHITECTURE.md` (decisions) and `AGENTS.md` (Expo rules: use `npx expo install`, never edit `ios/` or `android/`).
 
@@ -22,7 +22,8 @@ Expo SDK 58 · React Native 0.88 · React 19 · TypeScript (strict) · Expo Rout
 ## Folder map
 ```
 src/app/                 routes only
-  _layout.tsx            fonts, providers (Preferences, ScanDraft), root Stack
+  _layout.tsx            fonts, providers (Auth, Preferences, ScanDraft), root Stack + Stack.Protected
+  auth.tsx               Sign in / Create account modal (Chip toggle)
   (tabs)/                index (Home), history, saved, profile; custom BottomNav (Scan centered)
   scan/                  index (Choose Category) → camera → review → details → scanning → result
   result/[id].tsx        stored result (from Home, History, Saved)
@@ -32,10 +33,11 @@ src/components/ui/       Text, Button, Card, Input, Chip, Badge, IconButton, Emp
                          SectionHeader, ListGroup/ListRow, Toast, GradientFill, PressableScale
 src/components/{brand,layout,navigation,dashboard,scan,result,profile,motion}/
 src/domain/              categories/ (configs + types), scan.ts (ScanRecord, PriceResult, ItemSubmission)
-src/data/                scanRepository.ts (local + AsyncStorage), mockScans.ts, market/ (catalog, conditionRules, estimator)
-src/state/               ScanDraftContext, PreferencesContext
-src/hooks/               useScans/useScan, useResponsive (width, textWidth, gutter)
-src/lib/                 format (Rp5.400.000), dates, pickImage
+src/data/                scanRepository.ts → supabaseScanRepository.ts (cloud, per user), localScanStore.ts (interface + legacy cleanup), profileRepository/profileSync, mockScans.ts (unused), market/ (catalog, conditionRules, estimator)
+supabase/                migrations/ (deployed), functions/analyze-scan (deployed), config.toml, tests/ (pgTAP, local only)
+src/state/               AuthContext (session, signIn/signUp/signOut, pendingHref), ScanDraftContext, PreferencesContext
+src/hooks/               useScans/useScan, useRequireAuth (login on demand), useResponsive (width, textWidth, gutter)
+src/lib/                 supabase (client), uploadScanPhotos (≤1600 px JPEG → Storage), format (Rp5.400.000), dates, pickImage
 ```
 
 ## Design system (Concept A, Clean Blue)
@@ -62,13 +64,17 @@ src/lib/                 format (Rp5.400.000), dates, pickImage
 - **Animated intro** (`components/brand/AnimatedSplash.tsx`) plays over Home on every cold start (~2.7 s, blue `#60A5FA`): pop → shrink → keyframe bounce → hold → a circle in `colors.background` grows from the centre over the whole screen. Hands over from the native splash (same blue, same tiny logo).
 - **History delete**: swipe a card right → red Delete (`ui/SwipeToDeleteRow`, gesture-handler v3 pan with `failOffsetY`). `scanRepository.remove/restore` persist at once (seed scans via `deletedSeedIds`); `useScanDeletion` adds optimistic hide + 5 s Undo snackbar (`Toast` `action`). Saved is the same record's flag, so it syncs automatically.
 - `GradientFill` measures its parent (`onLayout`) because `100%` SVG sizing didn't resize on iOS.
+- Deploy functions: `npx supabase@3.4.0 functions deploy <name> --use-api --yes` (no Docker). `supabase/functions` is excluded from the app tsconfig (Deno).
+- **Auth = login on demand.** Guests get Home and the tabs (History/Saved/Profile show a sign-in prompt) with **no Supabase session** (anonymous sign-ins stay off). `useRequireAuth().requireAuth(href, reason)` opens `/auth` and continues to `href` after sign-in; closing the modal drops it. `scan` and `result/[id]` sit in `Stack.Protected guard={signedIn}`. Real enforcement is the DB: `anon` has no table/function/storage access. Env: `.env.local` with `EXPO_PUBLIC_SUPABASE_URL` + publishable key only (template `.env.example`); never a secret/service_role key. CLI: `npx supabase@3.4.0 db push --remote` (v3 defaults to local).
+- **Preferences sync** (`PreferencesContext` → `data/profileRepository` + pure rules in `data/profileSync`): guests on-device; signed in = `public.profiles` (name, default category, notifications), cached per user, optimistic with queued retry. One-time guest → account copy only into fields still at default, flagged per account in `user_metadata.tagscan_prefs_migrated`. Reset while signed in resets the account (all devices).
 
 ## Status
-**Done:** design system, Home, Choose Category, camera and upload, review, Item Description (category-driven), infinity loading, mock estimator, Result, Save, History, Saved, Profile/Settings, responsive and Dynamic Type handling.
+**Done:** design system, Home, Choose Category, camera and upload, review, Item Description (category-driven), infinity loading, mock estimator, Result, Save, History, Saved, Profile/Settings, responsive and Dynamic Type handling, Supabase schema (Cloud), email auth with guest mode, cloud scan history (A/B isolation verified 39/39 + Stage A 11/11, 2026-11-26), preferences sync to `profiles` (Reset Preferences manually verified on Expo Go iOS + DB, 2026-11-26).
 **Pending / known issues:**
-- Photos are temporary URIs (may vanish after restart). A fix needs `expo-file-system`, which hasn't been approved.
 - Item Description "+" adds up to 5 extra photos from the library (multi-select). Recognition is text-only (the photo isn't analyzed).
 - The notifications toggle only stores the setting.
 - Not yet verified on a physical iPhone by the assistant (web screenshots only).
-- Future phases: real AI recognition, live marketplace research (Tokopedia first), Supabase/auth.
-- `MOCK_EMPTY` in `data/scanRepository.ts` previews the empty states.
+- Scan creation: app uploads photos (`{uid}/{client_ref}/{photo}.jpg`), runs the mock estimator **in the app**, then calls `analyze-scan` (token-verified user → `claim_scan` → photo existence check → `finish_scan`; forces `simulated:true`, strips listing URLs). Next: move analysis into the function with Gemini (key server-side only).
+- Test scans of the test accounts are soft-deleted; their 3 photos stay in Storage until a purge/orphan clean-up job exists (needs service role; not built). Old device-only scan stores (`tagscan.scans.v2.*`) are no longer read.
+- No password reset yet.
+- Future phases: real AI recognition, live marketplace research (Tokopedia first).

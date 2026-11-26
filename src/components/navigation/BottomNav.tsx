@@ -1,4 +1,3 @@
-import { router } from 'expo-router';
 import type { BottomTabBarProps } from 'expo-router/js-tabs';
 import { Bookmark, History, House, ScanLine, UserRound, type LucideIcon } from 'lucide-react-native';
 import { useEffect } from 'react';
@@ -14,6 +13,7 @@ import Animated, {
 import { GradientFill } from '@/components/ui/GradientFill';
 import { PressableScale } from '@/components/ui/PressableScale';
 import { Text } from '@/components/ui/Text';
+import { useRequireAuth } from '@/hooks/useRequireAuth';
 import { useScanDraft } from '@/state/ScanDraftContext';
 import { colors, fonts, motion, palette, radius, shadows, spacing } from '@/theme';
 
@@ -32,6 +32,7 @@ export const BOTTOM_NAV_HEIGHT = 64;
 export function BottomNav({ state, emitter, navigateToTab, insets }: BottomTabBarProps) {
   const activeName = state.routes[state.index]?.name;
   const { reset } = useScanDraft();
+  const { requireAuth } = useRequireAuth();
 
   return (
     <View style={[styles.bar, { paddingBottom: Math.max(insets.bottom, spacing.md) }]}>
@@ -43,7 +44,7 @@ export function BottomNav({ state, emitter, navigateToTab, insets }: BottomTabBa
                 key="scan"
                 onPress={() => {
                   reset(); // every new scan starts from a clean draft
-                  router.push('/scan');
+                  requireAuth('/scan', 'scan'); // guests sign in first, then continue
                 }}
               />
             );

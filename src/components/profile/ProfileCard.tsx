@@ -1,4 +1,4 @@
-import { AtSign, Pencil, UserRound } from 'lucide-react-native';
+import { Pencil, UserRound } from 'lucide-react-native';
 import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { Button } from '@/components/ui/Button';
@@ -6,10 +6,11 @@ import { Card } from '@/components/ui/Card';
 import { GradientFill } from '@/components/ui/GradientFill';
 import { Input } from '@/components/ui/Input';
 import { Text } from '@/components/ui/Text';
+import { MAX_DISPLAY_NAME } from '@/data/profileSync';
+import { useAuth } from '@/state/AuthContext';
 import { usePreferences } from '@/state/PreferencesContext';
 import { palette, spacing } from '@/theme';
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const AVATAR = 64;
 
 const initialsOf = (name: string) =>
@@ -20,28 +21,23 @@ const initialsOf = (name: string) =>
     .map((p) => p[0]?.toUpperCase() ?? '')
     .join('');
 
-/** Avatar, name and email, with inline editing. Saved locally. There's no account yet. */
+/**
+ * Avatar, name and email. The email is the signed-in account's (read-only);
+ * the display name is edited inline and saved to the account (profiles).
+ */
 export function ProfileCard() {
   const { preferences, update } = usePreferences();
+  const { user } = useAuth();
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(preferences.displayName);
-  const [email, setEmail] = useState(preferences.email);
-  const [emailError, setEmailError] = useState<string>();
 
   const startEdit = () => {
     setName(preferences.displayName);
-    setEmail(preferences.email);
-    setEmailError(undefined);
     setEditing(true);
   };
 
   const save = () => {
-    const trimmedEmail = email.trim();
-    if (trimmedEmail && !EMAIL_RE.test(trimmedEmail)) {
-      setEmailError('Enter a valid email, like name@example.com');
-      return;
-    }
-    update({ displayName: name.trim(), email: trimmedEmail });
+    update({ displayName: name.trim() });
     setEditing(false);
   };
 
@@ -75,7 +71,7 @@ export function ProfileCard() {
             {preferences.displayName || 'Add your name'}
           </Text>
           <Text variant="callout" color="textMuted" numberOfLines={1}>
-            {preferences.email || 'No email added'}
+            {user?.email ?? 'No email'}
           </Text>
         </View>
         {!editing && (
@@ -94,27 +90,10 @@ export function ProfileCard() {
             autoCapitalize="words"
             autoComplete="name"
             textContentType="name"
-            returnKeyType="next"
-            maxLength={40}
-          />
-          <Input
-            label="Email"
-            icon={AtSign}
-            value={email}
-            onChangeText={(v) => {
-              setEmail(v);
-              if (emailError) setEmailError(undefined);
-            }}
-            placeholder="name@example.com"
-            keyboardType="email-address"
-            autoCapitalize="none"
-            autoCorrect={false}
-            autoComplete="email"
-            textContentType="emailAddress"
-            error={emailError}
-            helper="Only stored on this device. No account needed."
+            helper="Saved to your account."
             returnKeyType="done"
             onSubmitEditing={save}
+            maxLength={MAX_DISPLAY_NAME}
           />
           <View style={styles.formActions}>
             <Button label="Cancel" variant="outline" fullWidth onPress={() => setEditing(false)} style={styles.flex} />

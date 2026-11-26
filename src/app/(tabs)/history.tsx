@@ -1,5 +1,4 @@
-import { router } from 'expo-router';
-import { History, ScanLine, Trash2 } from 'lucide-react-native';
+import { History, LogIn, ScanLine, Trash2 } from 'lucide-react-native';
 import { useMemo } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { Screen } from '@/components/layout/Screen';
@@ -9,6 +8,7 @@ import { ScanHistoryList } from '@/components/scan/ScanHistoryList';
 import { Card } from '@/components/ui/Card';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Toast, type ToastMessage } from '@/components/ui/Toast';
+import { useRequireAuth } from '@/hooks/useRequireAuth';
 import { UNDO_WINDOW_MS, useScanDeletion } from '@/hooks/useScanDeletion';
 import { useScans } from '@/hooks/useScans';
 import { useScanDraft } from '@/state/ScanDraftContext';
@@ -18,11 +18,15 @@ import { colors, spacing } from '@/theme';
  * Every past scan from the repository, filterable by category and grouped by
  * date. Swipe a card right to delete it (also removes it from Saved), with a
  * 5-second Undo.
+ *
+ * Guests see a sign-in prompt instead (personal data needs an account). The
+ * list is this user's own on-device store: it isn't synced to Supabase yet.
  */
 export default function HistoryScreen() {
   const { scans, loading } = useScans();
   const { reset } = useScanDraft();
   const { visible, remove, undo, dismiss, pending } = useScanDeletion(scans);
+  const { requireAuth, openAuth, signedIn } = useRequireAuth();
 
   // Counts follow the visible list, so they update the moment an item is deleted or restored.
   const total = visible.length;
@@ -42,6 +46,22 @@ export default function HistoryScreen() {
     [pending, undo],
   );
 
+  if (!signedIn) {
+    return (
+      <Screen>
+        <ScreenHeader title="History" subtitle="Your price checks will appear here" />
+        <Card>
+          <EmptyState
+            icon={History}
+            title="Sign in to see your history"
+            description="Every item you price is kept in your history, so you can come back and compare later."
+            action={{ label: 'Sign in', icon: LogIn, onPress: () => openAuth('history') }}
+          />
+        </Card>
+      </Screen>
+    );
+  }
+
   return (
     <View style={styles.root}>
       <Screen>
@@ -60,7 +80,7 @@ export default function HistoryScreen() {
                   description="Every item you price is saved here, so you can come back and compare later."
                   action={{ label: 'Start a scan', icon: ScanLine, onPress: () => {
                       reset();
-                      router.push('/scan');
+                      requireAuth('/scan', 'scan');
                     },
                   }}
                 />

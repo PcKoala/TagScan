@@ -1,0 +1,15 @@
+# Supabase CLI configuration (local stack, `supabase link`, `db push`, `test db`).
+# Only non-default settings are listed; everything else uses the CLI defaults.
+# https://supabase.com/docs/guides/local-development/cli/config
+
+# Local identifier for this project (not the Cloud project ref).
+project_id = "tagscan"
+
+[db]
+# Must match the Cloud project (PostgreSQL 17).
+major_version = 17
+
+[functions.analyze-scan]
+# The function verifies the access token itself (auth.getUser), so the gateway
+# JWT check is off. Works with the new publishable/secret API keys.
+verify_jwt = false

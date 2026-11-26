@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { Check, FlaskConical } from 'lucide-react-native';
+import { Check, RotateCcw, Sparkles } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { Screen } from '@/components/layout/Screen';
@@ -8,7 +8,10 @@ import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Text } from '@/components/ui/Text';
 import { mockPriceEstimator } from '@/data/market/estimator';
-import { scanRepository } from '@/data/scanRepository';
+import { recognizeItem } from '@/data/recognition';
+import { applyRecognition, enrichForEstimate } from '@/data/recognitionMerge';
+import { scanRepository, ScanSaveError } from '@/data/scanRepository';
+import { useAuth } from '@/state/AuthContext';
 import { useScanDraft } from '@/state/ScanDraftContext';
 import { colors, radius, spacing } from '@/theme';
 
@@ -25,14 +28,23 @@ const STAGES = [
 const ease = (t: number) => 1 - Math.pow(1 - t, 1.7);
 
 /**
- * Scan step 4: Scanning (SIMULATED).
- * Runs the mock estimator while showing ~5.5–7.5 s of staged progress, then
- * stores the scan in History and replaces itself with the Result screen.
- * No AI model or live marketplace is called in this phase, and the screen says so.
+ * Scan step 4: Scanning.
+ * Uploads the photos, has Gemini (server-side, in analyze-scan) identify the
+ * item, then runs the SIMULATED price estimate, while showing ~5.5–7.5 s of
+ * staged progress. Then it
+ * saves the scan to the user's account (photos to Storage, the row through the
+ * analyze-scan Edge Function) and replaces itself with the Result screen.
+ * If saving fails, it says why and offers Try again.
+ * If recognition is unavailable the scan still completes from the description.
+ * No live marketplace is called yet, and the screen says so.
  */
 export default function ScanningScreen() {
   const draft = useScanDraft();
+  const { user } = useAuth();
+  const userIdRef = useRef(user?.id);
   const [percent, setPercent] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const draftRef = useRef(draft);
 
   useEffect(() => {
@@ -49,18 +61,32 @@ export default function ScanningScreen() {
 
     // The estimate and the minimum display time run in parallel. The scan is
     // stored only when the run completes, so Cancel never leaves a half entry in History.
-    const work = mockPriceEstimator.estimate({ id, submission, photos });
+    const work = (async () => {
+      const userId = userIdRef.current;
+      if (!userId) throw new ScanSaveError('unauthorized', 'Sign in to scan.');
+      const { recognition, unavailable } = await recognizeItem({ userId, clientRef: id, photos, submission });
+      const estimated = await mockPriceEstimator.estimate({ id, submission: enrichForEstimate(submission, recognition), photos });
+      return applyRecognition(estimated, submission, recognition, unavailable);
+    })();
+    work.catch(() => {}); // handled below once the progress finishes
 
     const tick = () => {
       const t = Math.min(1, (Date.now() - start) / duration);
       setPercent((prev) => Math.max(prev, Math.round(ease(t) * 100)));
       if (t < 1) frame = requestAnimationFrame(tick);
       else
-        work.then(async (record) => {
-          if (cancelled) return;
-          await scanRepository.upsert(record);
-          if (!cancelled) router.replace({ pathname: '/scan/result', params: { id: record.id } });
-        });
+        work
+          .then(async (record) => {
+            if (cancelled) return;
+            await scanRepository.upsert(record);
+            if (!cancelled) router.replace({ pathname: '/scan/result', params: { id: record.id } });
+          })
+          .catch((e: unknown) => {
+            if (cancelled) return;
+            setError(
+              e instanceof ScanSaveError ? e.message : 'Couldn’t save your scan. Check your connection and try again.',
+            );
+          });
     };
     frame = requestAnimationFrame(tick);
 
@@ -68,7 +94,13 @@ export default function ScanningScreen() {
       cancelled = true;
       cancelAnimationFrame(frame);
     };
-  }, []);
+  }, [attempt]);
+
+  const retry = () => {
+    setError(null);
+    setPercent(0);
+    setAttempt((n) => n + 1);
+  };
 
   const stageIndex = STAGES.findIndex((s) => percent < s.until || s.until === 100);
   const stage = STAGES[Math.max(0, stageIndex)];
@@ -76,7 +108,7 @@ export default function ScanningScreen() {
   return (
     <Screen edges={['top', 'bottom']} scroll={false} contentStyle={styles.column}>
       <View style={styles.top}>
-        <Badge label="Demo mode · simulated data" tone="neutral" icon={FlaskConical} />
+        <Badge label="AI photo recognition · simulated prices" tone="neutral" icon={Sparkles} />
       </View>
 
       <View style={styles.center}>
@@ -113,8 +145,16 @@ export default function ScanningScreen() {
 
       <View style={styles.bottom}>
         <Text variant="caption" color="textMuted" align="center" style={styles.disclaimer}>
-          This is a simulated analysis using TagScan demo data. No live marketplace or AI service is used yet.
+          Gemini AI identifies your item from the photo. Prices and listings are simulated demo data; no live marketplace is used yet.
         </Text>
+        {error && (
+          <View style={styles.error} accessibilityRole="alert" accessibilityLiveRegion="polite">
+            <Text variant="calloutMedium" color="danger" align="center">
+              {error}
+            </Text>
+            <Button label="Try again" icon={RotateCcw} onPress={retry} />
+          </View>
+        )}
         <Button label="Cancel" variant="ghost" onPress={() => router.back()} style={styles.cancel} />
       </View>
     </Screen>
@@ -152,5 +192,13 @@ const styles = StyleSheet.create({
   dotActive: { borderColor: colors.primary, borderWidth: 5 },
   bottom: { alignItems: 'center', gap: spacing.sm },
   disclaimer: { maxWidth: 320 },
+  error: {
+    alignItems: 'center',
+    gap: spacing.md,
+    padding: spacing.lg,
+    borderRadius: radius.lg,
+    backgroundColor: colors.dangerSoft,
+    maxWidth: 360,
+  },
   cancel: { alignSelf: 'center' },
 });

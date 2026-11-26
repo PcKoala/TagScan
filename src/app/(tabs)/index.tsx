@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { Bookmark, ScanLine } from 'lucide-react-native';
+import { Bookmark, LogIn, ScanLine } from 'lucide-react-native';
 import { StyleSheet, View } from 'react-native';
 import { DashboardHeader } from '@/components/dashboard/DashboardHeader';
 import { RecentScans } from '@/components/dashboard/RecentScans';
@@ -8,6 +8,9 @@ import { StatCard } from '@/components/dashboard/StatCard';
 import { Screen } from '@/components/layout/Screen';
 import { Reveal } from '@/components/motion/Reveal';
 import { openResult } from '@/components/result/ResultView';
+import { Card } from '@/components/ui/Card';
+import { EmptyState } from '@/components/ui/EmptyState';
+import { useRequireAuth } from '@/hooks/useRequireAuth';
 import { useScans } from '@/hooks/useScans';
 import { formatRelative } from '@/lib/format';
 import { useScanDraft } from '@/state/ScanDraftContext';
@@ -21,18 +24,22 @@ import { spacing } from '@/theme';
  *
  * Every scan entry point opens the `/scan` stack on Choose Category.
  * Take photo continues to the camera. Upload continues to the photo library.
+ *
+ * Guests see the same screen, but scanning asks them to sign in first (and then
+ * continues), and the personal stats / recent scans are replaced by a prompt.
  */
 export default function HomeScreen() {
   const { scans, stats, loading } = useScans();
   const { reset } = useScanDraft();
+  const { requireAuth, openAuth, signedIn } = useRequireAuth();
   // Every new scan starts from a clean draft and goes through Choose Category first.
   const startScan = () => {
     reset();
-    router.push('/scan');
+    requireAuth('/scan', 'scan');
   };
   const upload = () => {
     reset();
-    router.push({ pathname: '/scan', params: { mode: 'gallery' } });
+    requireAuth({ pathname: '/scan', params: { mode: 'gallery' } }, 'scan');
   };
 
   const lastScan = scans[0];
@@ -50,34 +57,52 @@ export default function HomeScreen() {
           <ScanHeroCard onTakePhoto={startScan} onUpload={upload} />
         </Reveal>
 
-        <Reveal index={2} style={styles.stats}>
-          <StatCard
-            icon={ScanLine}
-            label="Total scans"
-            value={stats.totalScans}
-            caption={totalCaption}
-            loading={loading}
-            onPress={() => router.push('/history')}
-          />
-          <StatCard
-            icon={Bookmark}
-            label="Saved items"
-            value={stats.savedItems}
-            caption={savedCaption}
-            loading={loading}
-            onPress={() => router.push('/saved')}
-          />
-        </Reveal>
+        {!signedIn && (
+          <Reveal index={2}>
+            <Card>
+              <EmptyState
+                compact
+                icon={LogIn}
+                title="Sign in to see your scans"
+                description="Your price checks and saved items appear here once you’re signed in."
+                action={{ label: 'Sign in', icon: LogIn, variant: 'secondary', onPress: () => openAuth('profile') }}
+              />
+            </Card>
+          </Reveal>
+        )}
 
-        <View style={styles.recent}>
-          <RecentScans
-            scans={scans}
-            loading={loading}
-            onSeeAll={() => router.push('/history')}
-            onStartScan={startScan}
-            onOpenScan={(s) => openResult(s.id)}
-          />
-        </View>
+        {signedIn && (
+          <>
+            <Reveal index={2} style={styles.stats}>
+              <StatCard
+                icon={ScanLine}
+                label="Total scans"
+                value={stats.totalScans}
+                caption={totalCaption}
+                loading={loading}
+                onPress={() => router.push('/history')}
+              />
+              <StatCard
+                icon={Bookmark}
+                label="Saved items"
+                value={stats.savedItems}
+                caption={savedCaption}
+                loading={loading}
+                onPress={() => router.push('/saved')}
+              />
+            </Reveal>
+
+            <View style={styles.recent}>
+              <RecentScans
+                scans={scans}
+                loading={loading}
+                onSeeAll={() => router.push('/history')}
+                onStartScan={startScan}
+                onOpenScan={(s) => openResult(s.id)}
+              />
+            </View>
+          </>
+        )}
       </View>
     </Screen>
   );
