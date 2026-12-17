@@ -172,6 +172,17 @@ export function verifyListings(raw: unknown, pages: Page[], item = '', category 
   return found.filter((l) => l.price >= mid * 0.6 && l.price <= mid * 1.6).slice(0, 20);
 }
 
+/** Wait times (ms). Tests set them to 0. */
+export const timing = { retry503Ms: 3_000, geminiBackoffMs: [2_000, 5_000] };
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Errors worth retrying later: rate limits, 5xx, timeouts and network failures. */
+export function isTemporary(e: unknown): boolean {
+  if (e instanceof DOMException && (e.name === 'TimeoutError' || e.name === 'AbortError')) return true;
+  if (e instanceof TypeError) return true; // fetch network failure
+  return /_http_(429|5\d\d)\b/.test(String(e));
+}
+
 async function post(name: string, url: string, headers: Record<string, string>, body: unknown, timeoutMs = 30_000) {
   const send = () =>
     fetch(url, {
@@ -182,7 +193,7 @@ async function post(name: string, url: string, headers: Record<string, string>, 
     });
   let res = await send();
   if (res.status === 503) {
-    await new Promise((r) => setTimeout(r, 3_000));
+    await sleep(timing.retry503Ms);
     res = await send();
   }
   if (!res.ok) throw new Error(`${name}_http_${res.status}: ${(await res.text()).slice(0, 300)}`);
@@ -250,6 +261,12 @@ export interface ResearchStats {
   verified: number;
   from_product_pages: number;
   with_photo: number;
+  /** Extra tries of the first Gemini call after a temporary error. */
+  gemini_retries: number;
+  /** A fallback was caused by a temporary error: the result must not be cached. */
+  temporary: boolean;
+  /** Only listings from single product pages with a photo were kept (at least MIN_LISTINGS of them). */
+  photo_only: boolean;
 }
 
 type Keys = { tavily: string; gemini: string; model: string };
@@ -284,6 +301,20 @@ async function askGemini(item: string, category: string, pages: Page[], keys: Ke
   return JSON.parse(text || '{}').listings;
 }
 
+/** First Gemini call: on a temporary error, wait and try again (timing.geminiBackoffMs) before giving up. */
+async function askGeminiWithBackoff(item: string, category: string, pages: Page[], keys: Keys, stats: ResearchStats): Promise<unknown> {
+  for (let i = 0; ; i++) {
+    try {
+      return await askGemini(item, category, pages, keys);
+    } catch (e) {
+      if (!isTemporary(e) || i >= timing.geminiBackoffMs.length) throw e;
+      console.error('research_gemini_retry', String(e));
+      stats.gemini_retries++;
+      await sleep(timing.geminiBackoffMs[i]);
+    }
+  }
+}
+
 export async function searchMarket(item: string, category: string, keys: Keys): Promise<{ listings: Listing[]; stats: ResearchStats }> {
   const auth = { Authorization: `Bearer ${keys.tavily}` };
   const found = await post('tavily', 'https://api.tavily.com/search', auth, {
@@ -303,7 +334,7 @@ export async function searchMarket(item: string, category: string, keys: Keys): 
     text: `${r.content ?? ''}\n${stripMarkdown(r.raw_content ?? '').slice(0, 4000)}`,
     images: imagesOf(r.images),
   }));
-  const stats: ResearchStats = { search_results: results.length, links: 0, extract_ok: 0, extract_failed: 0, fallback: null, verified: 0, from_product_pages: 0, with_photo: 0 };
+  const stats: ResearchStats = { search_results: results.length, links: 0, extract_ok: 0, extract_failed: 0, fallback: null, verified: 0, from_product_pages: 0, with_photo: 0, gemini_retries: 0, temporary: false, photo_only: false };
   if (!searchPages.length) return { listings: [], stats };
 
   // Follow product links. Any failure here falls back to the search pages alone.
@@ -334,6 +365,7 @@ export async function searchMarket(item: string, category: string, keys: Keys): 
     } catch (e) {
       console.error('research_extract', String(e));
       stats.fallback = 'extract_error';
+      stats.temporary = isTemporary(e);
     }
   }
 
@@ -341,13 +373,20 @@ export async function searchMarket(item: string, category: string, keys: Keys): 
   const pages = [...productPages, ...searchPages];
   let listings: Listing[];
   try {
-    listings = verifyListings(await askGemini(item, category, pages, keys), pages, item, category);
+    listings = verifyListings(await askGeminiWithBackoff(item, category, pages, keys, stats), pages, item, category);
   } catch (e) {
     if (!productPages.length) throw e;
-    // The bigger prompt failed: retry once with the search pages alone, as before option B.
+    // The bigger prompt still failed: one try with the search pages alone, as before option B.
     console.error('research_combined', String(e));
     stats.fallback = 'combined_error';
+    stats.temporary = isTemporary(e);
     listings = verifyListings(await askGemini(item, category, searchPages, keys), searchPages, item, category);
+  }
+  // Prefer listings with their own photo (only single product pages get one) when there are enough for an estimate.
+  const withPhoto = listings.filter((l) => l.imageUrl);
+  if (withPhoto.length >= MIN_LISTINGS) {
+    listings = withPhoto;
+    stats.photo_only = true;
   }
   const productUrls = new Set(productPages.map((p) => p.url));
   stats.verified = listings.length;

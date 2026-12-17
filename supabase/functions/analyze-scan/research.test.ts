@@ -1,7 +1,11 @@
 // Unit tests for listing verification and variant rules. No network.
 //   npx deno@2 test supabase/functions/analyze-scan/research.test.ts
 import { assert, assertEquals } from 'jsr:@std/assert@1';
-import { conflictsWith, isSafeImageUrl, isSingleProductPage, parseRupiah, productLinks, productPhoto, searchMarket, stripMarkdown, variantOf, verifyListings, type Page } from './research.ts';
+import { conflictsWith, isSafeImageUrl, isSingleProductPage, isTemporary, parseRupiah, productLinks, productPhoto, searchMarket, stripMarkdown, timing, variantOf, verifyListings, type Page } from './research.ts';
+
+// No real waiting in tests.
+timing.retry503Ms = 0;
+timing.geminiBackoffMs = [0, 0];
 
 const TOKO = 'https://www.tokopedia.com/toko/iphone-13';
 const page = (text: string, url = TOKO): Page => ({ title: 'p', url, text });
@@ -344,7 +348,7 @@ Deno.test('searchMarket: follows a product link, extracts it, and only that list
   assert(prompt.includes('### Sumber 0 (halaman produk)'));
   assert(!prompt.includes('extParam'), 'URLs are stripped from the prompt text');
   assertEquals(out.listings.map((l) => [l.url, l.imageUrl]), [[LINKED, PHOTO], [FIND, undefined], [FIND, undefined]]);
-  assertEquals(out.stats, { search_results: 1, links: 1, extract_ok: 1, extract_failed: 0, fallback: null, verified: 3, from_product_pages: 1, with_photo: 1 });
+  assertEquals(out.stats, { search_results: 1, links: 1, extract_ok: 1, extract_failed: 0, fallback: null, verified: 3, from_product_pages: 1, with_photo: 1, gemini_retries: 0, temporary: false, photo_only: false });
 });
 
 Deno.test('searchMarket: /extract failing falls back to the search pages', async () => {
@@ -393,4 +397,128 @@ Deno.test('searchMarket: no product links → no /extract call, same as before',
   assertEquals(calls, ['search', 'gemini']);
   assertEquals(out.stats.fallback, 'no_links');
   assertEquals(out.listings.length, 2);
+});
+
+// ---- Temporary errors, backoff and caching ------------------------------------------
+
+Deno.test('isTemporary: rate limits, 5xx, timeouts and network errors only', () => {
+  assert(isTemporary(new Error('gemini_http_503: high demand')));
+  assert(isTemporary(new Error('gemini_http_429: quota')));
+  assert(isTemporary(new Error('tavily_extract_http_502: bad gateway')));
+  assert(isTemporary(new DOMException('timed out', 'TimeoutError')));
+  assert(isTemporary(new TypeError('error sending request')));
+  assert(!isTemporary(new Error('gemini_http_400: too long')));
+  assert(!isTemporary(new Error('tavily_extract_http_401: invalid key')));
+  assert(!isTemporary(new SyntaxError('Unexpected token')));
+});
+
+const EXTRACT_ONE = (): [number, unknown] => [200, { results: [{ url: LINKED, raw_content: '# iPhone 13 128GB\nRp5.450.000', images: [PHOTO] }] }];
+const COMBINED_LISTINGS = [{ source: 0, title: 'iPhone 13 128GB Second', price_text: 'Rp5.450.000' }, ...SEARCH_LISTINGS];
+
+Deno.test('searchMarket: a 503 on the combined call is retried with backoff, then succeeds', async () => {
+  let n = 0;
+  let out!: Awaited<ReturnType<typeof searchMarket>>;
+  const calls = await withFetch({
+    search: SEARCH_REPLY,
+    extract: EXTRACT_ONE,
+    // post() itself retries a 503 once, so the first two HTTP calls are one failed attempt.
+    gemini: () => (++n <= 2 ? [503, { error: 'high demand' }] : [200, geminiReply(COMBINED_LISTINGS)]),
+  }, async () => {
+    out = await searchMarket('iPhone 13 128GB', 'electronics', KEYS);
+  });
+  assertEquals(calls, ['search', 'extract', 'gemini', 'gemini', 'gemini']);
+  assertEquals(out.stats.gemini_retries, 1);
+  assertEquals(out.stats.fallback, null);
+  assertEquals(out.stats.temporary, false);
+  assertEquals(out.stats.from_product_pages, 1);
+});
+
+Deno.test('searchMarket: still 503 after the backoff → search pages alone, marked temporary (not cached)', async () => {
+  let n = 0;
+  let prompt = '';
+  let out!: Awaited<ReturnType<typeof searchMarket>>;
+  const calls = await withFetch({
+    search: SEARCH_REPLY,
+    extract: EXTRACT_ONE,
+    gemini: (p) => {
+      prompt = p;
+      return ++n <= 6 ? [503, { error: 'high demand' }] : [200, geminiReply(SEARCH_LISTINGS.map((l) => ({ ...l, source: 0 })))];
+    },
+  }, async () => {
+    out = await searchMarket('iPhone 13 128GB', 'electronics', KEYS);
+  });
+  assertEquals(calls.filter((c) => c === 'gemini').length, 7); // 3 attempts × 2 HTTP calls + the fallback
+  assert(!prompt.includes('halaman produk'), 'the last call used the search pages only');
+  assertEquals(out.stats.gemini_retries, 2);
+  assertEquals(out.stats.fallback, 'combined_error');
+  assertEquals(out.stats.temporary, true);
+  assertEquals(out.listings.length, 2);
+});
+
+Deno.test('searchMarket: a non-temporary combined error falls back at once and may be cached', async () => {
+  let n = 0;
+  let out!: Awaited<ReturnType<typeof searchMarket>>;
+  const calls = await withFetch({
+    search: SEARCH_REPLY,
+    extract: EXTRACT_ONE,
+    gemini: () => (++n === 1 ? [400, { error: 'too long' }] : [200, geminiReply(SEARCH_LISTINGS.map((l) => ({ ...l, source: 0 })))]),
+  }, async () => {
+    out = await searchMarket('iPhone 13 128GB', 'electronics', KEYS);
+  });
+  assertEquals(calls, ['search', 'extract', 'gemini', 'gemini']);
+  assertEquals(out.stats.gemini_retries, 0);
+  assertEquals(out.stats.temporary, false);
+});
+
+Deno.test('searchMarket: /extract 5xx is temporary, /extract 4xx is not', async () => {
+  for (const [status, temporary] of [[503, true], [400, false]] as const) {
+    let out!: Awaited<ReturnType<typeof searchMarket>>;
+    await withFetch({
+      search: SEARCH_REPLY,
+      extract: () => [status, { error: 'x' }],
+      gemini: () => [200, geminiReply(SEARCH_LISTINGS.map((l) => ({ ...l, source: 0 })))],
+    }, async () => {
+      out = await searchMarket('iPhone 13 128GB', 'electronics', KEYS);
+    });
+    assertEquals(out.stats.fallback, 'extract_error');
+    assertEquals(out.stats.temporary, temporary, `extract ${status}`);
+  }
+});
+
+// ---- Preferring listings with a photo ------------------------------------------------
+
+const productSearchReply = (photos: number): [number, unknown] => [200, {
+  results: [
+    // Single product pages found directly by the search, each with a photo.
+    ...Array.from({ length: photos }, (_, i) => ({
+      title: `p${i}`, url: `https://www.tokopedia.com/toko${i}/iphone-13-128gb`, content: `Rp5.${4 + i}00.000`, raw_content: '', images: [{ url: `https://images.tokopedia.net/img/cache/700/product-1/p${i}.jpg` }],
+    })),
+    { title: 'find', url: FIND, content: 'Rp5.400.000 Rp5.500.000', raw_content: '' },
+  ],
+}];
+const productListings = (photos: number) => [
+  ...Array.from({ length: photos }, (_, i) => ({ source: i, title: `iPhone 13 128GB P${i}`, price_text: `Rp5.${4 + i}00.000` })),
+  { source: photos, title: 'iPhone 13 128GB A', price_text: 'Rp5.400.000' },
+  { source: photos, title: 'iPhone 13 128GB B', price_text: 'Rp5.500.000' },
+];
+
+Deno.test('searchMarket: with 3+ photo listings, only those are kept', async () => {
+  let out!: Awaited<ReturnType<typeof searchMarket>>;
+  await withFetch({ search: () => productSearchReply(3), gemini: () => [200, geminiReply(productListings(3))] }, async () => {
+    out = await searchMarket('iPhone 13 128GB', 'electronics', KEYS);
+  });
+  assertEquals(out.listings.length, 3);
+  assert(out.listings.every((l) => l.imageUrl && isSingleProductPage(l.url)));
+  assertEquals(out.stats.photo_only, true);
+  assertEquals(out.stats.with_photo, 3);
+});
+
+Deno.test('searchMarket: with fewer than 3 photo listings, all listings are kept', async () => {
+  let out!: Awaited<ReturnType<typeof searchMarket>>;
+  await withFetch({ search: () => productSearchReply(2), gemini: () => [200, geminiReply(productListings(2))] }, async () => {
+    out = await searchMarket('iPhone 13 128GB', 'electronics', KEYS);
+  });
+  assertEquals(out.listings.length, 4);
+  assertEquals(out.stats.photo_only, false);
+  assertEquals(out.stats.with_photo, 2);
 });
