@@ -1,7 +1,7 @@
 // Unit tests for listing verification and variant rules. No network.
 //   npx deno@2 test supabase/functions/analyze-scan/research.test.ts
 import { assert, assertEquals } from 'jsr:@std/assert@1';
-import { conflictsWith, isSafeImageUrl, isSingleProductPage, parseRupiah, productPhoto, variantOf, verifyListings, type Page } from './research.ts';
+import { conflictsWith, isSafeImageUrl, isSingleProductPage, parseRupiah, productLinks, productPhoto, searchMarket, stripMarkdown, variantOf, verifyListings, type Page } from './research.ts';
 
 const TOKO = 'https://www.tokopedia.com/toko/iphone-13';
 const page = (text: string, url = TOKO): Page => ({ title: 'p', url, text });
@@ -258,4 +258,139 @@ Deno.test('photo: each product page keeps its own photo', () => {
     [{ title: 'a', url: PRODUCT, text: 'Rp5.400.000', images: [PHOTO] }, { title: 'b', url: OTHER, text: 'Rp5.600.000', images: [PHOTO2] }],
   );
   assertEquals(out.map((l) => l.imageUrl), [PHOTO, PHOTO2]);
+});
+
+// ---- Option B: product links followed from search pages -----------------------
+
+Deno.test('stripMarkdown keeps link labels and drops URLs and images', () => {
+  assertEquals(
+    stripMarkdown('![img](https://x.id/a.jpg) [iPhone 13 Rp5.400.000](https://www.tokopedia.com/a/b) see https://x.id/c').trim(),
+    'iPhone 13 Rp5.400.000 see',
+  );
+});
+
+Deno.test('productLinks: single product pages on known marketplaces, canonical, deduplicated, capped', () => {
+  const md = [
+    '[a](https://www.tokopedia.com/tokoa/iphone-13-128gb?extParam=ivf%3Dfalse) [a again](https://m.tokopedia.com/tokoa/iphone-13-128gb)',
+    '[find](https://www.tokopedia.com/find/iphone-13) [shop](https://www.tokopedia.com/tokoa) [fake](https://tokopedia.com.evil.example/x/y)',
+    '[olx](https://www.olx.co.id/item/iphone-13-iid-123) [searched](https://www.tokopedia.com/tokob/iphone-13-mulus)',
+  ];
+  assertEquals(productLinks(md, ['https://www.tokopedia.com/tokob/iphone-13-mulus?x=1']), [
+    'https://www.tokopedia.com/tokoa/iphone-13-128gb',
+    'https://www.olx.co.id/item/iphone-13-iid-123',
+  ]);
+  const many = Array.from({ length: 15 }, (_, i) => `https://www.tokopedia.com/toko${i}/iphone-13`).join(' ');
+  assertEquals(productLinks([many]).length, 10);
+  assertEquals(productLinks([many], [], 3).length, 3);
+});
+
+const FIND = 'https://www.tokopedia.com/find/iphone-13-128gb-second';
+const LINKED = 'https://www.tokopedia.com/tokoa/iphone-13-128gb-second';
+const KEYS = { tavily: 'tvly-TEST', gemini: 'AIzaTEST', model: 'test-model' };
+const geminiReply = (listings: unknown[]) => ({ candidates: [{ content: { parts: [{ text: JSON.stringify({ listings }) }] } }] });
+
+/** Fake fetch routed by URL; each handler returns [status, body]. Records calls. */
+async function withFetch(
+  routes: { search: () => [number, unknown]; extract?: () => [number, unknown]; gemini: (prompt: string) => [number, unknown] },
+  run: () => Promise<void>,
+) {
+  const real = globalThis.fetch;
+  const calls: string[] = [];
+  globalThis.fetch = ((url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    const [status, reply] = url.includes('/search')
+      ? (calls.push('search'), routes.search())
+      : url.includes('/extract')
+      ? (calls.push('extract'), routes.extract!())
+      : (calls.push('gemini'), routes.gemini(body.contents[0].parts[0].text));
+    return Promise.resolve(new Response(JSON.stringify(reply), { status }));
+  }) as typeof fetch;
+  try {
+    await run();
+  } finally {
+    globalThis.fetch = real;
+  }
+  return calls;
+}
+
+const SEARCH_REPLY = (): [number, unknown] => [200, {
+  results: [{
+    title: 'Jual iPhone 13 128GB second',
+    url: FIND,
+    content: '',
+    raw_content: `[iPhone 13 128GB A Rp5.400.000](${LINKED}?extParam=1) [iPhone 13 128GB B Rp5.500.000](https://www.tokopedia.com/find/x) Rp5.600.000`,
+    images: [{ url: PHOTO }],
+  }],
+}];
+const SEARCH_LISTINGS = [
+  { source: 1, title: 'iPhone 13 128GB A', price_text: 'Rp5.400.000' },
+  { source: 1, title: 'iPhone 13 128GB B', price_text: 'Rp5.500.000' },
+];
+
+Deno.test('searchMarket: follows a product link, extracts it, and only that listing gets a photo', async () => {
+  let prompt = '';
+  let out!: Awaited<ReturnType<typeof searchMarket>>;
+  const calls = await withFetch({
+    search: SEARCH_REPLY,
+    extract: () => [200, { results: [{ url: LINKED, raw_content: '# iPhone 13 128GB Second Mulus\nHarga Rp5.450.000\n', images: [LOGO, PHOTO] }], failed_results: [] }],
+    gemini: (p) => {
+      prompt = p;
+      return [200, geminiReply([{ source: 0, title: 'iPhone 13 128GB Second Mulus', price_text: 'Rp5.450.000' }, ...SEARCH_LISTINGS])];
+    },
+  }, async () => {
+    out = await searchMarket('iPhone 13 128GB', 'electronics', KEYS);
+  });
+  assertEquals(calls, ['search', 'extract', 'gemini']);
+  assert(prompt.includes('### Sumber 0 (halaman produk)'));
+  assert(!prompt.includes('extParam'), 'URLs are stripped from the prompt text');
+  assertEquals(out.listings.map((l) => [l.url, l.imageUrl]), [[LINKED, PHOTO], [FIND, undefined], [FIND, undefined]]);
+  assertEquals(out.stats, { search_results: 1, links: 1, extract_ok: 1, extract_failed: 0, fallback: null, verified: 3, from_product_pages: 1, with_photo: 1 });
+});
+
+Deno.test('searchMarket: /extract failing falls back to the search pages', async () => {
+  let prompt = '';
+  let out!: Awaited<ReturnType<typeof searchMarket>>;
+  const calls = await withFetch({
+    search: SEARCH_REPLY,
+    extract: () => [500, { error: 'boom' }],
+    gemini: (p) => {
+      prompt = p;
+      return [200, geminiReply(SEARCH_LISTINGS.map((l) => ({ ...l, source: 0 })))];
+    },
+  }, async () => {
+    out = await searchMarket('iPhone 13 128GB', 'electronics', KEYS);
+  });
+  assertEquals(calls, ['search', 'extract', 'gemini']);
+  assert(!prompt.includes('halaman produk'));
+  assertEquals(out.listings.length, 2);
+  assertEquals(out.stats.fallback, 'extract_error');
+  assertEquals(out.stats.with_photo, 0);
+});
+
+Deno.test('searchMarket: a failing combined Gemini call is retried with the search pages alone', async () => {
+  let n = 0;
+  let out!: Awaited<ReturnType<typeof searchMarket>>;
+  const calls = await withFetch({
+    search: SEARCH_REPLY,
+    extract: () => [200, { results: [{ url: LINKED, raw_content: 'Rp5.450.000', images: [PHOTO] }] }],
+    gemini: () => (++n === 1 ? [400, { error: 'too long' }] : [200, geminiReply(SEARCH_LISTINGS.map((l) => ({ ...l, source: 0 })))]),
+  }, async () => {
+    out = await searchMarket('iPhone 13 128GB', 'electronics', KEYS);
+  });
+  assertEquals(calls, ['search', 'extract', 'gemini', 'gemini']);
+  assertEquals(out.listings.length, 2);
+  assertEquals(out.stats.fallback, 'combined_error');
+});
+
+Deno.test('searchMarket: no product links → no /extract call, same as before', async () => {
+  let out!: Awaited<ReturnType<typeof searchMarket>>;
+  const calls = await withFetch({
+    search: () => [200, { results: [{ title: 't', url: FIND, content: 'Rp5.400.000 Rp5.500.000', raw_content: 'no links here' }] }],
+    gemini: () => [200, geminiReply(SEARCH_LISTINGS.map((l) => ({ ...l, source: 0 })))],
+  }, async () => {
+    out = await searchMarket('iPhone 13 128GB', 'electronics', KEYS);
+  });
+  assertEquals(calls, ['search', 'gemini']);
+  assertEquals(out.stats.fallback, 'no_links');
+  assertEquals(out.listings.length, 2);
 });
