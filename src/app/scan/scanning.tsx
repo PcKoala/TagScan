@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { Check, RotateCcw, Sparkles } from 'lucide-react-native';
+import { Check, RotateCcw, Sparkles, X } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { Screen } from '@/components/layout/Screen';
@@ -17,26 +17,37 @@ import { useAuth } from '@/state/AuthContext';
 import { useScanDraft } from '@/state/ScanDraftContext';
 import { colors, radius, spacing } from '@/theme';
 
-/** Stage messages and the progress percentage at which each one ends. */
-const STAGES = [
-  { until: 15, text: 'Identifying your item...' },
-  { until: 35, text: 'Analyzing item specifications...' },
-  { until: 55, text: 'Evaluating item condition...' },
-  { until: 80, text: 'Comparing marketplace prices...' },
-  { until: 100, text: 'Preparing your estimated value...' },
-];
+/**
+ * One stage per call the screen can actually observe. `end` is the percentage
+ * reached when that call finishes; `tau` (ms) sets how fast the number creeps
+ * while it runs. It never reaches `end` before the call is done.
+ */
+const STEPS = [
+  { end: 30, tau: 4_000, text: 'Uploading and identifying your item' }, // recognizeItem (upload + Gemini)
+  { end: 85, tau: 12_000, text: 'Searching marketplace prices' }, // researchMarket
+  { end: 90, tau: 300, text: 'Calculating your estimate' }, // estimatePrice
+  { end: 100, tau: 2_000, text: 'Saving your scan' }, // scanRepository.upsert
+] as const;
 
-/** Gentle ease: quick start, slower finish. Feels like real work without fake stalls. */
-const ease = (t: number) => 1 - Math.pow(1 - t, 1.7);
+const startOf = (i: number) => (i === 0 ? 0 : STEPS[i - 1].end);
+
+/** Percentage while step `i` has run for `ms`: eases toward 90% of its span and stays below its end. */
+function creep(i: number, ms: number) {
+  const from = startOf(i);
+  const to = STEPS[i].end;
+  return Math.min(to - 1, Math.floor(from + (to - from) * 0.9 * (1 - Math.exp(-ms / STEPS[i].tau))));
+}
+
+type Status = 'running' | 'failed' | 'done';
 
 /**
  * Scan step 4: Scanning.
- * Uploads the photos, has Gemini (server-side, in analyze-scan) identify the
- * item and search real marketplace listings, while showing staged progress
- * (at least ~5.5–7.5 s; a fresh search can take longer). Then it
- * saves the scan to the user's account (photos to Storage, the row through the
- * analyze-scan Edge Function) and replaces itself with the Result screen.
- * If saving fails, it says why and offers Try again.
+ * Runs the real steps in order: upload + Gemini recognition (analyze-scan),
+ * the live price search, the estimate, then saving the scan to the user's
+ * account. Progress follows those steps: a stage is ticked only when its call
+ * has finished, and 100% shows only after the save succeeded. On an error the
+ * progress freezes at the failed stage, which is marked, and Try again starts
+ * over from 0. Cancel before the save never leaves a half entry in History.
  * If recognition is unavailable the scan still completes from the description.
  * With too few listings there is no estimate (no made-up prices).
  */
@@ -45,6 +56,8 @@ export default function ScanningScreen() {
   const { user } = useAuth();
   const userIdRef = useRef(user?.id);
   const [percent, setPercent] = useState(0);
+  const [stepIndex, setStepIndex] = useState(0);
+  const [status, setStatus] = useState<Status>('running');
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const draftRef = useRef(draft);
@@ -58,59 +71,75 @@ export default function ScanningScreen() {
 
     let cancelled = false;
     let frame = 0;
-    const duration = 5500 + Math.random() * 2000;
-    const start = Date.now();
+    let leave: ReturnType<typeof setTimeout> | undefined;
+    let step = 0;
+    let stepStart = Date.now();
 
-    // The estimate and the minimum display time run in parallel. The scan is
-    // stored only when the run completes, so Cancel never leaves a half entry in History.
-    const work = (async () => {
+    const tick = () => {
+      setPercent((p) => Math.max(p, creep(step, Date.now() - stepStart)));
+      frame = requestAnimationFrame(tick);
+    };
+    /** Marks step `step` finished and starts step `next`. */
+    const advance = (next: number) => {
+      setPercent((p) => Math.max(p, STEPS[step].end));
+      step = next;
+      stepStart = Date.now();
+      setStepIndex(next);
+    };
+    frame = requestAnimationFrame(tick);
+
+    (async () => {
       const userId = userIdRef.current;
       if (!userId) throw new ScanSaveError('unauthorized', 'Sign in to scan.');
+
       const { recognition, unavailable } = await recognizeItem({ userId, clientRef: id, photos, submission });
+      if (cancelled) return;
+      advance(1);
+
       const item = itemQuery(submission, isUsable(recognition) ? recognition : null);
       const market = await researchMarket(item, submission.categoryId);
+      if (cancelled) return;
+      advance(2);
+
       const estimated = estimatePrice({ id, submission, photos, market });
       if (!estimated) {
         throw new ScanSaveError('no_data', 'Not enough real listings for this item. Add the exact model, then scan again.');
       }
-      return applyRecognition(estimated, submission, recognition, unavailable);
-    })();
-    work.catch(() => {}); // handled below once the progress finishes
+      const record = applyRecognition(estimated, submission, recognition, unavailable);
+      advance(3);
 
-    const tick = () => {
-      const t = Math.min(1, (Date.now() - start) / duration);
-      setPercent((prev) => Math.max(prev, Math.round(ease(t) * 100)));
-      if (t < 1) frame = requestAnimationFrame(tick);
-      else
-        work
-          .then(async (record) => {
-            if (cancelled) return;
-            await scanRepository.upsert(record);
-            if (!cancelled) router.replace({ pathname: '/scan/result', params: { id: record.id } });
-          })
-          .catch((e: unknown) => {
-            if (cancelled) return;
-            setError(
-              e instanceof ScanSaveError ? e.message : 'Couldn’t save your scan. Check your connection and try again.',
-            );
-          });
-    };
-    frame = requestAnimationFrame(tick);
+      // Stored only now, so Cancel during the earlier steps leaves nothing in History.
+      await scanRepository.upsert(record);
+      if (cancelled) return;
+      cancelAnimationFrame(frame);
+      setPercent(100);
+      setStatus('done');
+      // A short beat so the finished state is visible before the Result screen.
+      leave = setTimeout(() => router.replace({ pathname: '/scan/result', params: { id: record.id } }), 350);
+    })().catch((e: unknown) => {
+      if (cancelled) return;
+      cancelAnimationFrame(frame); // freeze where it stopped
+      setStatus('failed');
+      setError(e instanceof ScanSaveError ? e.message : 'Couldn’t save your scan. Check your connection and try again.');
+    });
 
     return () => {
       cancelled = true;
       cancelAnimationFrame(frame);
+      clearTimeout(leave);
     };
   }, [attempt]);
 
   const retry = () => {
     setError(null);
     setPercent(0);
+    setStepIndex(0);
+    setStatus('running');
     setAttempt((n) => n + 1);
   };
 
-  const stageIndex = STAGES.findIndex((s) => percent < s.until || s.until === 100);
-  const stage = STAGES[Math.max(0, stageIndex)];
+  const current = STEPS[stepIndex];
+  const headline = status === 'done' ? 'Done' : status === 'failed' ? `Stopped: ${current.text.toLowerCase()}` : `${current.text}...`;
 
   return (
     <Screen edges={['top', 'bottom']} scroll={false} contentStyle={styles.column}>
@@ -127,22 +156,25 @@ export default function ScanningScreen() {
               %
             </Text>
           </Text>
-          <Text variant="headline" color="primary" align="center">
-            {stage.text}
+          <Text variant="headline" color={status === 'failed' ? 'danger' : 'primary'} align="center">
+            {headline}
           </Text>
         </View>
 
         <View style={styles.steps}>
-          {STAGES.map((s, i) => {
-            const done = percent >= s.until;
-            const active = !done && i === stageIndex;
+          {STEPS.map((s, i) => {
+            const done = status === 'done' || i < stepIndex;
+            const failed = status === 'failed' && i === stepIndex;
+            const active = status === 'running' && i === stepIndex;
+            const state = done ? 'done' : failed ? 'failed' : active ? 'in progress' : 'waiting';
             return (
-              <View key={s.text} style={styles.step}>
-                <View style={[styles.dot, done && styles.dotDone, active && styles.dotActive]}>
+              <View key={s.text} style={styles.step} accessible accessibilityLabel={`${s.text}, ${state}`}>
+                <View style={[styles.dot, done && styles.dotDone, active && styles.dotActive, failed && styles.dotFailed]}>
                   {done && <Check size={11} color={colors.textInverse} strokeWidth={3.2} />}
+                  {failed && <X size={11} color={colors.textInverse} strokeWidth={3.2} />}
                 </View>
-                <Text variant="callout" color={done ? 'text' : active ? 'textHeading' : 'textSubtle'}>
-                  {s.text.replace('...', '')}
+                <Text variant="callout" color={failed ? 'danger' : done ? 'text' : active ? 'textHeading' : 'textSubtle'} style={styles.stepText}>
+                  {s.text}
                 </Text>
               </View>
             );
@@ -186,6 +218,7 @@ const styles = StyleSheet.create({
     borderColor: colors.borderSubtle,
   },
   step: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  stepText: { flexShrink: 1 },
   dot: {
     width: 18,
     height: 18,
@@ -197,6 +230,7 @@ const styles = StyleSheet.create({
   },
   dotDone: { backgroundColor: colors.primary, borderColor: colors.primary },
   dotActive: { borderColor: colors.primary, borderWidth: 5 },
+  dotFailed: { backgroundColor: colors.danger, borderColor: colors.danger },
   bottom: { alignItems: 'center', gap: spacing.sm },
   disclaimer: { maxWidth: 320 },
   error: {
