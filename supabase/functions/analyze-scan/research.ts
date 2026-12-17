@@ -6,8 +6,8 @@ export const MARKET_DOMAINS = ['tokopedia.com', 'olx.co.id', 'shopee.co.id', 'bu
 /** Fewer prices than this is not enough to quote. */
 export const MIN_LISTINGS = 3;
 
-export interface Page { title: string; url: string; text: string }
-export interface Listing { title: string; price: number; url: string }
+export interface Page { title: string; url: string; text: string; images?: string[] }
+export interface Listing { title: string; price: number; url: string; imageUrl?: string }
 
 const BAD_TITLE = /by\s*-?p[a4]ss|wi-?fi\s*only|icloud|\blocked\b|\brusak\b|\bmati\b|kanibal/i;
 const squash = (t: unknown) => String(t ?? '').toLowerCase().replace(/\s+/g, '');
@@ -18,6 +18,57 @@ export function isMarketUrl(url: unknown): boolean {
     return u.protocol === 'https:' && MARKET_DOMAINS.some((d) => u.hostname === d || u.hostname.endsWith(`.${d}`));
   } catch {
     return false;
+  }
+}
+
+// ---- Listing photos -----------------------------------------------------------
+// A wrong photo is worse than none: a photo is only attached when the page is a
+// single product page that yielded exactly one listing.
+
+/** https only, no credentials, no SVG / data URLs, sane length. Also used by sanitizeResult. */
+export function isSafeImageUrl(url: unknown): url is string {
+  if (typeof url !== 'string' || url.length > 2048) return false;
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' && !u.username && !u.password && !/\.svgz?$/i.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
+const NOT_A_PHOTO = /logo|icon|favicon|banner|sprite|avatar|placeholder|badge|emoji|loading|spinner|pixel|\bads?\b|\.gif$/i;
+/** First image that looks like a product photo, or undefined. */
+export function productPhoto(images: string[] | undefined): string | undefined {
+  return (images ?? []).find((u) => isSafeImageUrl(u) && !NOT_A_PHOTO.test(new URL(u).pathname));
+}
+
+/**
+ * True only for a URL shape that is one product's own page. Search, category and
+ * shop pages list many products, so their images can't be tied to one listing.
+ * Unknown shapes (and other marketplaces) count as not a product page.
+ */
+const TOKOPEDIA_NOT_PRODUCT = /^(search|find|p|discovery|promo|b|category|categories|hot|top|official-store|help|blog|cart|login)$/i;
+export function isSingleProductPage(url: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  if (u.search) return false; // query strings are searches or filters
+  const parts = u.pathname.split('/').filter(Boolean);
+  const host = u.hostname.replace(/^(www|m)\./, '');
+  switch (host) {
+    case 'tokopedia.com': // /{shop}/{product-slug}
+      return parts.length === 2 && !TOKOPEDIA_NOT_PRODUCT.test(parts[0]);
+    case 'olx.co.id': // /item/{slug}-iid-{id}
+      return parts[0] === 'item' && /-iid-\d+$/.test(parts[parts.length - 1]);
+    case 'shopee.co.id': // /{slug}-i.{shop}.{item}
+      return parts.length === 1 && /-i\.\d+\.\d+$/.test(parts[0]);
+    case 'bukalapak.com': // /p/{category}/{sub}/{id}-jual-{slug}
+      return parts[0] === 'p' && parts.length >= 4 && /^[a-z0-9]+-jual-/i.test(parts[parts.length - 1]);
+    default:
+      return false;
   }
 }
 
@@ -89,7 +140,11 @@ export function verifyListings(raw: unknown, pages: Page[], item = '', category 
   const want = category === 'electronics' ? variantOf(item) : null;
   const seen = new Set<string>();
   const found: Listing[] = [];
-  for (const l of Array.isArray(raw) ? raw : []) {
+  const list = Array.isArray(raw) ? raw : [];
+  // How many listings the model read from each source, verified or not: more than one = a multi-item page.
+  const perSource = new Map<unknown, number>();
+  for (const l of list) perSource.set(l?.source, (perSource.get(l?.source) ?? 0) + 1);
+  for (const l of list) {
     const page = pages[l?.source];
     const quote = squash(l?.price_text);
     const title = String(l?.title ?? '').trim().slice(0, 160);
@@ -101,7 +156,8 @@ export function verifyListings(raw: unknown, pages: Page[], item = '', category 
     const key = `${new URL(page.url).hostname}|${squash(title)}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    found.push({ title, price, url: page.url });
+    const photo = perSource.get(l.source) === 1 && isSingleProductPage(page.url) ? productPhoto(page.images) : undefined;
+    found.push({ title, price, url: page.url, ...(photo ? { imageUrl: photo } : {}) });
   }
   if (!found.length) return found;
   const sorted = found.map((l) => l.price).sort((a, b) => a - b);
@@ -134,11 +190,15 @@ export async function searchMarket(item: string, category: string, keys: { tavil
     country: 'indonesia',
     include_raw_content: 'text',
     include_domains: MARKET_DOMAINS,
+    include_images: true, // also gives results[].images: images from that page
   });
-  const pages: Page[] = (found.results ?? []).map((r: Record<string, string | null>) => ({
+  // deno-lint-ignore no-explicit-any
+  const pages: Page[] = (found.results ?? []).map((r: Record<string, any>) => ({
     title: r.title ?? '',
     url: r.url ?? '',
     text: `${r.content ?? ''}\n${(r.raw_content ?? '').slice(0, 4000)}`,
+    // Items are { url, description } objects; plain strings are accepted too.
+    images: (Array.isArray(r.images) ? r.images : []).map((i: unknown) => (typeof i === 'string' ? i : (i as { url?: unknown })?.url)).filter(isSafeImageUrl),
   }));
   if (!pages.length) return [];
 

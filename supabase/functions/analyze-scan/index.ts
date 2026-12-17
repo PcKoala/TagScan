@@ -13,7 +13,7 @@
 // marketplace prices). Both keys stay server-side and both have a daily limit.
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { callGemini, toBase64 } from './gemini.ts';
-import { isMarketUrl, searchMarket, type Listing } from './research.ts';
+import { isMarketUrl, isSafeImageUrl, searchMarket, type Listing } from './research.ts';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -31,14 +31,18 @@ const fail = (status: number, error: string, message: string) => json(status, { 
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-/** Listing URLs are only kept for known marketplaces; simulated data never carries one. */
+/** Listing URLs are only kept for known marketplaces and photos only if https; simulated data carries neither. */
 function sanitizeResult(result: Record<string, unknown>) {
   const simulated = result.simulated === true;
   const listings = Array.isArray(result.listings) ? result.listings : [];
   return {
     ...result,
     simulated,
-    listings: listings.filter(isObject).map(({ url, ...rest }) => ({ ...rest, ...(!simulated && isMarketUrl(url) ? { url } : {}) })),
+    listings: listings.filter(isObject).map(({ url, imageUrl, ...rest }) => ({
+      ...rest,
+      ...(!simulated && isMarketUrl(url) ? { url } : {}),
+      ...(!simulated && isSafeImageUrl(imageUrl) ? { imageUrl } : {}),
+    })),
   };
 }
 
@@ -67,8 +71,8 @@ async function research(admin: Admin, userId: string, body: Record<string, unkno
   if (item.length < 3 || typeof category !== 'string' || !CATEGORIES.has(category)) {
     return fail(400, 'invalid_input', 'Describe the item first.');
   }
-  // v2: variant rules (storage, iBox/ex-inter, tier). Older cache entries are not reused.
-  const key = `v2|${category}|${item.toLowerCase()}`;
+  // v3: listing photos (v2: variant rules). Older cache entries are not reused.
+  const key = `v3|${category}|${item.toLowerCase()}`;
   const since = new Date(Date.now() - CACHE_DAYS * 86_400_000).toISOString();
   const { data: cached } = await admin.from('market_cache').select('listings, fetched_at').eq('query_key', key).gte('fetched_at', since).maybeSingle();
   if (cached) return json(200, { ok: true, listings: cached.listings, retrieved_at: cached.fetched_at });
@@ -85,6 +89,7 @@ async function research(admin: Admin, userId: string, body: Record<string, unkno
     console.error('research', String(e));
     return fail(502, 'research_failed', 'Price search is unavailable right now. Try again in a moment.');
   }
+  console.log('research', JSON.stringify({ listings: listings.length, with_photo: listings.filter((l) => l.imageUrl).length }));
   const retrieved_at = new Date().toISOString();
   // Empty results are not cached, so the next try searches again.
   if (listings.length) await admin.from('market_cache').upsert({ query_key: key, listings, fetched_at: retrieved_at });

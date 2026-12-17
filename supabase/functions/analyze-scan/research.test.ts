@@ -1,7 +1,7 @@
 // Unit tests for listing verification and variant rules. No network.
 //   npx deno@2 test supabase/functions/analyze-scan/research.test.ts
 import { assert, assertEquals } from 'jsr:@std/assert@1';
-import { conflictsWith, parseRupiah, variantOf, verifyListings, type Page } from './research.ts';
+import { conflictsWith, isSafeImageUrl, isSingleProductPage, parseRupiah, productPhoto, variantOf, verifyListings, type Page } from './research.ts';
 
 const TOKO = 'https://www.tokopedia.com/toko/iphone-13';
 const page = (text: string, url = TOKO): Page => ({ title: 'p', url, text });
@@ -161,4 +161,81 @@ Deno.test('vehicles: storage and tier words are not applied', () => {
     'vehicles',
   );
   assertEquals(out.length, 3);
+});
+
+// ---- Listing photos ---------------------------------------------------------------
+
+const PHOTO = 'https://images.tokopedia.net/img/cache/700/product-1/2026/1/5/iphone13.jpg';
+const LOGO = 'https://images.tokopedia.net/img/logo/tokopedia-logo.png';
+
+Deno.test('isSafeImageUrl: https photos only', () => {
+  assert(isSafeImageUrl(PHOTO));
+  assert(!isSafeImageUrl('http://images.tokopedia.net/a.jpg'));
+  assert(!isSafeImageUrl('data:image/png;base64,AAAA'));
+  assert(!isSafeImageUrl('javascript:alert(1)'));
+  assert(!isSafeImageUrl('https://cdn.example/icon.svg'));
+  assert(!isSafeImageUrl('https://cdn.example/icon.SVGZ'));
+  assert(!isSafeImageUrl('https://user:pass@cdn.example/a.jpg'));
+  assert(!isSafeImageUrl(`https://cdn.example/${'a'.repeat(2100)}.jpg`));
+  assert(!isSafeImageUrl({ url: PHOTO }));
+  assert(!isSafeImageUrl(undefined));
+});
+
+Deno.test('productPhoto: skips logos, icons, banners, avatars and GIFs', () => {
+  assertEquals(productPhoto([LOGO, 'https://x.id/static/icons/star.png', 'https://x.id/banner/promo.jpg', 'https://x.id/u/avatar.jpg', 'https://x.id/spinner.gif', PHOTO]), PHOTO);
+  assertEquals(productPhoto([LOGO, 'http://x.id/a.jpg', 'https://x.id/a.svg']), undefined);
+  assertEquals(productPhoto(undefined), undefined);
+});
+
+Deno.test('isSingleProductPage: per-marketplace product URL shapes', () => {
+  assert(isSingleProductPage('https://www.tokopedia.com/tokoabc/iphone-13-128gb-second-mulus'));
+  assert(!isSingleProductPage('https://www.tokopedia.com/search?q=iphone+13'));
+  assert(!isSingleProductPage('https://www.tokopedia.com/find/iphone-13-bekas'));
+  assert(!isSingleProductPage('https://www.tokopedia.com/p/handphone-tablet/handphone'));
+  assert(!isSingleProductPage('https://www.tokopedia.com/tokoabc'));
+  assert(!isSingleProductPage('https://www.tokopedia.com/tokoabc/iphone-13?extParam=x'));
+  assert(isSingleProductPage('https://www.olx.co.id/item/iphone-13-128gb-iid-912345678'));
+  assert(!isSingleProductPage('https://www.olx.co.id/jakarta-dki_g2000007/q-iphone-13'));
+  assert(isSingleProductPage('https://shopee.co.id/iPhone-13-128GB-Second-i.12345.67890'));
+  assert(!isSingleProductPage('https://shopee.co.id/search?keyword=iphone'));
+  assert(isSingleProductPage('https://www.bukalapak.com/p/handphone/hp-smartphone/4kzv3mq-jual-iphone-13-128gb'));
+  assert(!isSingleProductPage('https://www.bukalapak.com/products?search%5Bkeywords%5D=iphone'));
+  assert(!isSingleProductPage('https://www.mobil123.com/mobil-dijual/honda'));
+  assert(!isSingleProductPage('not a url'));
+});
+
+const PRODUCT = 'https://www.tokopedia.com/tokoabc/iphone-13-128gb-second';
+const SEARCH = 'https://www.tokopedia.com/search?q=iphone+13';
+
+Deno.test('photo: one listing from a product page gets that page\'s first product photo', () => {
+  const out = verifyListings([raw('iPhone 13 128GB', 'Rp5.400.000')], [{ title: 'p', url: PRODUCT, text: 'Rp5.400.000', images: [LOGO, PHOTO] }]);
+  assertEquals(out, [{ title: 'iPhone 13 128GB', price: 5_400_000, url: PRODUCT, imageUrl: PHOTO }]);
+});
+
+Deno.test('photo: none when the page yields several listings, even if only one survives', () => {
+  const pages: Page[] = [{ title: 'p', url: PRODUCT, text: 'Rp5.400.000 Rp5.500.000', images: [PHOTO] }];
+  const both = verifyListings([raw('iPhone 13 A', 'Rp5.400.000'), raw('iPhone 13 B', 'Rp5.500.000')], pages);
+  assertEquals(both.map((l) => l.imageUrl), [undefined, undefined]);
+  const oneVerified = verifyListings([raw('iPhone 13 A', 'Rp5.400.000'), raw('iPhone 13 B', 'Rp9.999.000')], pages);
+  assertEquals(oneVerified.length, 1);
+  assertEquals(oneVerified[0].imageUrl, undefined);
+});
+
+Deno.test('photo: none from a search page, none without usable images', () => {
+  const search = verifyListings([raw('iPhone 13', 'Rp5.400.000')], [{ title: 'p', url: SEARCH, text: 'Rp5.400.000', images: [PHOTO] }]);
+  assertEquals(search[0].imageUrl, undefined);
+  const logoOnly = verifyListings([raw('iPhone 13', 'Rp5.400.000')], [{ title: 'p', url: PRODUCT, text: 'Rp5.400.000', images: [LOGO] }]);
+  assert(!('imageUrl' in logoOnly[0]));
+  const noImages = verifyListings([raw('iPhone 13', 'Rp5.400.000')], [page('Rp5.400.000', PRODUCT)]);
+  assert(!('imageUrl' in noImages[0]));
+});
+
+Deno.test('photo: each product page keeps its own photo', () => {
+  const OTHER = 'https://www.tokopedia.com/tokoxyz/iphone-13-128gb';
+  const PHOTO2 = 'https://images.tokopedia.net/img/cache/700/product-1/2026/2/1/other.jpg';
+  const out = verifyListings(
+    [raw('iPhone 13 A', 'Rp5.400.000', 0), raw('iPhone 13 B', 'Rp5.600.000', 1)],
+    [{ title: 'a', url: PRODUCT, text: 'Rp5.400.000', images: [PHOTO] }, { title: 'b', url: OTHER, text: 'Rp5.600.000', images: [PHOTO2] }],
+  );
+  assertEquals(out.map((l) => l.imageUrl), [PHOTO, PHOTO2]);
 });

@@ -95,6 +95,7 @@ export function estimatePrice(input: EstimateInput): ScanRecord | null {
     itemCondition: 'used',
     condition: 'Used',
     url: l.url,
+    ...(typeof l.imageUrl === 'string' && l.imageUrl.startsWith('https://') ? { imageUrl: l.imageUrl } : {}),
     seenAt: market.retrievedAt,
     matchScore: 1,
   }));

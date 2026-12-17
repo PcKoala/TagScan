@@ -6,6 +6,8 @@ export interface MarketListing {
   title: string;
   price: number;
   url: string;
+  /** Photo from the listing's own page, https only; absent when it can't be tied to this listing. */
+  imageUrl?: string;
 }
 
 export const MIN_LISTINGS = 3;
