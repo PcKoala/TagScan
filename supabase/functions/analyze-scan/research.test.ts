@@ -87,6 +87,26 @@ Deno.test('storage: "8/256GB" is 256, RAM is ignored, TB is converted', () => {
   assertEquals(variantOf('iPhone 13 2021 5G').storage, []);
 });
 
+Deno.test('storage: "8/128" without a unit is 128 GB; other bare numbers are not sizes', () => {
+  assertEquals(variantOf('8/128').storage, [128]);
+  assertEquals(variantOf('iPhone 14 Pro Max 8/128 2023').storage, [128]);
+  assertEquals(variantOf('Redmi Note 12 4/64').storage, [64]);
+  assertEquals(variantOf('Samsung A54 8 / 256').storage, [256]);
+  assertEquals(variantOf('iPhone 13 128').storage, []); // a lone number is too ambiguous
+  assertEquals(variantOf('128/256').storage, []); // not RAM/storage
+  assertEquals(variantOf('cicilan 8/12 bulan').storage, []);
+  assertEquals(variantOf('tgl 12/2023').storage, []);
+  assertEquals(variantOf('32/128').storage, []); // 32 is not a phone RAM size here
+});
+
+Deno.test('storage: unit-less item storage filters other sizes', () => {
+  const item = variantOf('iPhone 14 Pro Max 8/128 2023');
+  assert(conflictsWith(item, variantOf('iPhone 14 Pro Max 256GB')));
+  assert(conflictsWith(item, variantOf('iPhone 14 Pro Max 8/256')));
+  assert(!conflictsWith(item, variantOf('iPhone 14 Pro Max 128GB iBox')));
+  assert(!conflictsWith(item, variantOf('iPhone 14 Pro Max resmi ibox internal 128 GB')));
+});
+
 Deno.test('storage: several sizes in one title are all reported', () => {
   assertEquals(variantOf('iPhone 13 128GB/256GB').storage, [128, 256]);
   assertEquals(variantOf('iPhone 13 128/256GB').storage, [128, 256]);

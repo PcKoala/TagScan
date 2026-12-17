@@ -71,8 +71,8 @@ async function research(admin: Admin, userId: string, body: Record<string, unkno
   if (item.length < 3 || typeof category !== 'string' || !CATEGORIES.has(category)) {
     return fail(400, 'invalid_input', 'Describe the item first.');
   }
-  // v3: listing photos (v2: variant rules). Older cache entries are not reused.
-  const key = `v3|${category}|${item.toLowerCase()}`;
+  // v4: "8/128" storage without a unit (v3: listing photos, v2: variant rules). Older cache entries are not reused.
+  const key = `v4|${category}|${item.toLowerCase()}`;
   const since = new Date(Date.now() - CACHE_DAYS * 86_400_000).toISOString();
   const { data: cached } = await admin.from('market_cache').select('listings, fetched_at').eq('query_key', key).gte('fetched_at', since).maybeSingle();
   if (cached) return json(200, { ok: true, listings: cached.listings, retrieved_at: cached.fetched_at });

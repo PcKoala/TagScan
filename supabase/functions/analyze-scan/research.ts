@@ -102,12 +102,19 @@ function normalize(text: string): string {
     .replace(/\bpromax\b/g, 'pro max');
 }
 
-/** Storage sizes in GB. "8/256 GB" → [256] (the 8 is RAM); "128/256 GB" → [128, 256]. */
+const STORAGE_GB = new Set([32, 64, 128, 256, 512]);
+
+/** Storage sizes in GB. "8/256 GB" → [256] (the 8 is RAM); "128/256 GB" → [128, 256]; "8/128" → [128]. */
 function storageSizes(t: string): number[] {
   const sizes = new Set<number>();
   for (const m of t.matchAll(/\b\d+(?:\s*[gt]b\b)?(?:\s*\/\s*\d+(?:\s*[gt]b\b)?)*/g)) {
     const parts = m[0].split('/').map((p) => /(\d+)\s*([gt]b)?/.exec(p)!);
-    if (!parts.some((p) => p[2])) continue; // bare numbers are not sizes
+    if (!parts.some((p) => p[2])) {
+      // No unit: only the common "RAM/storage" shorthand ("8/128", "4/64") counts; other bare numbers are not sizes.
+      const [ram, rom] = parts.map((p) => Number(p[1]));
+      if (parts.length === 2 && ram >= 1 && ram <= 24 && STORAGE_GB.has(rom)) sizes.add(rom);
+      continue;
+    }
     const end = m.index! + m[0].length;
     const isRam = parts.length === 1 && (/(?<!\b[gt]b\s*)\bram\s*:?\s*$/.test(t.slice(Math.max(0, m.index! - 12), m.index)) || /^\s*ram\b/.test(t.slice(end, end + 6)));
     if (isRam) continue;
