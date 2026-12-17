@@ -67,7 +67,8 @@ async function research(admin: Admin, userId: string, body: Record<string, unkno
   if (item.length < 3 || typeof category !== 'string' || !CATEGORIES.has(category)) {
     return fail(400, 'invalid_input', 'Describe the item first.');
   }
-  const key = `${category}|${item.toLowerCase()}`;
+  // v2: variant rules (storage, iBox/ex-inter, tier). Older cache entries are not reused.
+  const key = `v2|${category}|${item.toLowerCase()}`;
   const since = new Date(Date.now() - CACHE_DAYS * 86_400_000).toISOString();
   const { data: cached } = await admin.from('market_cache').select('listings, fetched_at').eq('query_key', key).gte('fetched_at', since).maybeSingle();
   if (cached) return json(200, { ok: true, listings: cached.listings, retrieved_at: cached.fetched_at });
@@ -79,7 +80,7 @@ async function research(admin: Admin, userId: string, body: Record<string, unkno
 
   let listings: Listing[];
   try {
-    listings = await searchMarket(item, { tavily, gemini, model: Deno.env.get('GEMINI_MODEL') || 'gemini-3.5-flash-lite' });
+    listings = await searchMarket(item, category, { tavily, gemini, model: Deno.env.get('GEMINI_MODEL') || 'gemini-3.5-flash-lite' });
   } catch (e) {
     console.error('research', String(e));
     return fail(502, 'research_failed', 'Price search is unavailable right now. Try again in a moment.');
