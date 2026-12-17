@@ -8,7 +8,12 @@ export interface MarketListing {
   url: string;
   /** Photo from the listing's own page, https only; absent when it can't be tied to this listing. */
   imageUrl?: string;
+  /** Same model but possibly another storage, RAM, year or iBox/ex-inter (second, looser search step). */
+  similar?: boolean;
 }
+
+/** exact: listings of the item's own variant; similar: other variants of the same model were used. */
+export type MarketMatch = 'exact' | 'similar';
 
 export const MIN_LISTINGS = 3;
 
@@ -28,16 +33,40 @@ export function priceStats(listings: MarketListing[]) {
   return { median: at(0.5), low: at(0.25), high: at(0.75) };
 }
 
-/** What to search for: the recognised product if usable, else the user's own words, plus storage and year. */
-export function itemQuery(submission: ItemSubmission, recognition: Recognition | null): string {
-  const typed = submission.model?.trim();
-  const base = recognition
-    ? [recognition.name, typed ?? recognition.model]
-    : [typed, typed ? '' : submission.description.trim().split('\n')[0].slice(0, 80)];
-  const words: string[] = [];
-  for (const part of [...base, String(submission.extras?.storage ?? recognition?.storage ?? ''), String(submission.year ?? '')]) {
-    const t = part?.trim();
-    if (t && !words.join(' ').toLowerCase().includes(t.toLowerCase())) words.push(t);
+/** Lowercase letters and digits only, so "GF65" and "GF 65" compare equal. */
+const squashed = (t: string) => t.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/**
+ * Joins parts, skipping one already contained in the text so far (ignoring spacing and
+ * punctuation) and replacing the text so far when a part contains all of it.
+ */
+function joinUnique(parts: unknown[]): string {
+  let words: string[] = [];
+  for (const part of parts) {
+    const t = String(part ?? '').trim();
+    const so = squashed(words.join(' '));
+    if (!squashed(t) || so.includes(squashed(t))) continue;
+    words = so && squashed(t).includes(so) ? [t] : [...words, t];
   }
-  return words.join(' ').slice(0, 120);
+  return words.join(' ');
+}
+
+/** Brand + product name / model, without storage or year. */
+export function modelQuery(submission: ItemSubmission, recognition: Recognition | null): string {
+  const typed = submission.model?.trim();
+  const core = recognition
+    ? joinUnique([recognition.name, typed || recognition.model])
+    : joinUnique([typed || submission.description.trim().split('\n')[0].slice(0, 80)]);
+  const brand = String(submission.extras?.brand ?? recognition?.brand ?? '').trim();
+  return joinUnique([brand && !squashed(core).includes(squashed(brand)) ? brand : '', core]).slice(0, 80);
+}
+
+/**
+ * What to search for: brand + the recognised product or the user's own words, plus storage.
+ * The year is added for vehicles and other goods, not for electronics (listings rarely state it).
+ */
+export function itemQuery(submission: ItemSubmission, recognition: Recognition | null): string {
+  const storage = submission.extras?.storage ?? recognition?.storage ?? '';
+  const year = submission.categoryId === 'electronics' ? '' : (submission.year ?? '');
+  return joinUnique([modelQuery(submission, recognition), storage, year]).slice(0, 120);
 }

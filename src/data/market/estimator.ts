@@ -1,7 +1,7 @@
 import { getCategory, type MarketplaceId } from '@/domain/categories';
 import type { ComparableListing, ConditionSummary, ItemSubmission, PriceResult, ScanPhoto, ScanRecord } from '@/domain/scan';
 import { assessCondition } from './conditionRules';
-import { priceStats, roundPrice, type MarketListing } from './priceStats';
+import { priceStats, roundPrice, type MarketListing, type MarketMatch } from './priceStats';
 
 /**
  * Turns real marketplace listings (found by the analyze-scan function) into a
@@ -12,7 +12,8 @@ export interface EstimateInput {
   id: string;
   submission: ItemSubmission;
   photos: ScanPhoto[];
-  market: { listings: MarketListing[]; retrievedAt: string };
+  /** `match` defaults to exact. */
+  market: { listings: MarketListing[]; retrievedAt: string; match?: MarketMatch };
 }
 
 // ── Estimation ───────────────────────────────────────────────────────────────
@@ -105,7 +106,16 @@ export function estimatePrice(input: EstimateInput): ScanRecord | null {
 
   const notes = ['Based on asking prices found online, not completed sales. Listings may already be sold.'];
   if (isVehicle && !submission.year) notes.push('Year not provided, so listings from different years are mixed.');
-  const confidence = listings.length >= 10 ? 'high' : listings.length >= 5 ? 'medium' : 'low';
+  const similar = market.match === 'similar';
+  if (similar) {
+    notes.push(
+      isVehicle
+        ? 'Too few listings for your exact item, so similar listings of the same model (for example other years) were used.'
+        : 'Too few listings for your exact variant, so the same model with other storage, RAM, year or iBox/ex-inter was used. Check each listing title.',
+    );
+  }
+  // Similar variants are a rougher reference, so confidence is always low.
+  const confidence = similar ? 'low' : listings.length >= 10 ? 'high' : listings.length >= 5 ? 'medium' : 'low';
 
   const result: PriceResult = {
     currency: 'IDR',
@@ -116,11 +126,14 @@ export function estimatePrice(input: EstimateInput): ScanRecord | null {
     recommended: roundPrice(estimate * 0.98),
     conditionSummary: condition,
     confidence,
+    match: similar ? 'similar' : 'exact',
     listings,
     analysis: {
-      selection: 'Used listings found by web search on Indonesian marketplaces.',
+      selection: similar
+        ? 'Used listings of the same model found by web search on Indonesian marketplaces; variants may differ.'
+        : 'Used listings found by web search on Indonesian marketplaces.',
       conditionImpact: condition.explanation,
-      differences: [],
+      differences: similar ? ['Some listings may be a different storage, RAM, year or iBox/ex-inter variant than yours.'] : [],
     },
     sources: [...counts].map(([marketplace, n]) => ({
       marketplace,

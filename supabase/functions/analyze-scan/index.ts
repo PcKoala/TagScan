@@ -65,18 +65,23 @@ async function underLimit(admin: Admin, userId: string, kind: keyof typeof DAILY
   return data === true;
 }
 
+/** "similar" if the listings came from the looser second step (each such listing carries similar: true). */
+const matchOf = (listings: unknown) => (Array.isArray(listings) && listings.some((l) => isObject(l) && l.similar === true) ? 'similar' : 'exact');
+
 async function research(admin: Admin, userId: string, body: Record<string, unknown>) {
   const item = clip(body.item, 120).replace(/[<>\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+  // Brand + model only (no storage / year), for the second, looser step. Optional.
+  const modelQuery = clip(body.model_query, 80).replace(/[<>\n]+/g, ' ').replace(/\s+/g, ' ').trim();
   const category = body.category_id;
   if (item.length < 3 || typeof category !== 'string' || !CATEGORIES.has(category)) {
     return fail(400, 'invalid_input', 'Describe the item first.');
   }
-  // v6: Gemini backoff, no caching after temporary errors, photo listings preferred
-  // (v5: product pages, v4: "8/128" storage, v3: photos, v2: variant rules). Older entries are not reused.
-  const key = `v6|${category}|${item.toLowerCase()}`;
+  // v7: two-step matching (exact, then similar variants of the same model) and real listing titles
+  // (v6: Gemini backoff, v5: product pages, v4: "8/128" storage, v3: photos, v2: variant rules). Older entries are not reused.
+  const key = `v7|${category}|${item.toLowerCase()}|${modelQuery.toLowerCase()}`;
   const since = new Date(Date.now() - CACHE_DAYS * 86_400_000).toISOString();
   const { data: cached } = await admin.from('market_cache').select('listings, fetched_at').eq('query_key', key).gte('fetched_at', since).maybeSingle();
-  if (cached) return json(200, { ok: true, listings: cached.listings, retrieved_at: cached.fetched_at });
+  if (cached) return json(200, { ok: true, listings: cached.listings, match: matchOf(cached.listings), retrieved_at: cached.fetched_at });
 
   const tavily = Deno.env.get('TAVILY_API_KEY');
   const gemini = Deno.env.get('GEMINI_API_KEY');
@@ -86,7 +91,7 @@ async function research(admin: Admin, userId: string, body: Record<string, unkno
   let listings: Listing[];
   let stats: ResearchStats;
   try {
-    ({ listings, stats } = await searchMarket(item, category, { tavily, gemini, model: Deno.env.get('GEMINI_MODEL') || 'gemini-3.5-flash-lite' }));
+    ({ listings, stats } = await searchMarket(item, category, { tavily, gemini, model: Deno.env.get('GEMINI_MODEL') || 'gemini-3.5-flash-lite' }, modelQuery));
   } catch (e) {
     console.error('research', String(e));
     return fail(502, 'research_failed', 'Price search is unavailable right now. Try again in a moment.');
@@ -95,7 +100,7 @@ async function research(admin: Admin, userId: string, body: Record<string, unkno
   const retrieved_at = new Date().toISOString();
   // Empty results, and results from a fallback after a temporary error, are not cached: the next try searches again.
   if (listings.length && !stats.temporary) await admin.from('market_cache').upsert({ query_key: key, listings, fetched_at: retrieved_at });
-  return json(200, { ok: true, listings, retrieved_at });
+  return json(200, { ok: true, listings, match: stats.match, retrieved_at });
 }
 
 const MAX_RECOGNITION_PHOTOS = 3;

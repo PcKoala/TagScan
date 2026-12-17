@@ -132,6 +132,7 @@ export function ResultView({ id, mode, onDone }: ResultViewProps) {
                     {scan.submission?.year ? <Badge label={String(scan.submission.year)} /> : null}
                     {scan.submission?.model ? <Badge label={scan.submission.model} /> : null}
                     <Badge label={confidenceLabel[result.confidence]} tone={confidenceTone[result.confidence]} dot />
+                    {result.match === 'similar' ? <Badge label="Similar variants" tone="warning" /> : null}
                   </View>
                 </View>
               </View>
@@ -143,7 +144,9 @@ export function ResultView({ id, mode, onDone }: ResultViewProps) {
               <View style={styles.notice}>
                 <Info size={18} color={colors.warning} />
                 <Text variant="callout" color="textSecondary" style={styles.flex}>
-                  Limited reference data for this item. Treat this estimate as a rough guide.
+                  {result.match === 'similar'
+                    ? 'Based on similar variants of this model, because exact matches were too few. Storage, RAM, year or iBox/ex-inter may differ: check each listing title.'
+                    : 'Limited reference data for this item. Treat this estimate as a rough guide.'}
                 </Text>
               </View>
             </Card>

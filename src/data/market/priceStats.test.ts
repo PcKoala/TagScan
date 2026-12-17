@@ -6,7 +6,7 @@ import { test } from 'node:test';
 
 import type { ItemSubmission } from '@/domain/scan';
 import type { Recognition } from '../recognitionMerge';
-import { itemQuery, MIN_LISTINGS, priceStats, roundPrice, type MarketListing } from './priceStats.ts';
+import { itemQuery, MIN_LISTINGS, modelQuery, priceStats, roundPrice, type MarketListing } from './priceStats.ts';
 
 const listings = (...prices: number[]): MarketListing[] => prices.map((price, i) => ({ title: `item ${i}`, price, url: 'https://www.tokopedia.com/x' }));
 const M = 1_000_000;
@@ -73,4 +73,33 @@ test('itemQuery: no model → first line of the description, capped', () => {
   assert.equal(itemQuery(submission({ description: 'Kamera Canon EOS M50\nlensa kit, mulus' }), null), 'Kamera Canon EOS M50');
   assert.equal(itemQuery(submission({ description: 'x'.repeat(300) }), null).length, 80);
   assert.ok(itemQuery(submission({ model: 'y'.repeat(200) }), null).length <= 120);
+});
+
+// ---- Brand, spacing duplicates, year and the model-only query --------------------
+
+test('itemQuery: brand first, "GF65"/"GF 65" not repeated, no year for electronics', () => {
+  const q = itemQuery(
+    submission({ model: 'GF 65 Thin', year: 2020, extras: { storage: '8/512' } }),
+    recognition({ brand: 'MSI', name: 'GF65 Thin' }),
+  );
+  assert.equal(q, 'MSI GF65 Thin 8/512');
+});
+
+test('itemQuery: brand already in the name is not added twice', () => {
+  assert.equal(itemQuery(submission({}), recognition({ brand: 'Apple', name: 'Apple iPhone 13', storage: '128 GB' })), 'Apple iPhone 13 128 GB');
+  assert.equal(itemQuery(submission({}), recognition({ brand: 'apple', name: 'iPhone 13' })), 'apple iPhone 13');
+});
+
+test('itemQuery: a part that contains everything so far replaces it', () => {
+  assert.equal(itemQuery(submission({ model: 'iPhone 13 Pro Max' }), recognition({ brand: 'Apple', name: 'iPhone 13' })), 'Apple iPhone 13 Pro Max');
+});
+
+test('itemQuery: vehicles keep the year and use the typed brand', () => {
+  assert.equal(itemQuery(submission({ categoryId: 'vehicles', model: 'Vario 160', year: 2023, extras: { brand: 'Honda' } }), null), 'Honda Vario 160 2023');
+});
+
+test('modelQuery: brand + model only, no storage or year', () => {
+  assert.equal(modelQuery(submission({ model: 'GF 65 Thin', year: 2020, extras: { storage: '8/512' } }), recognition({ brand: 'MSI', name: 'GF65 Thin' })), 'MSI GF65 Thin');
+  assert.equal(modelQuery(submission({ categoryId: 'vehicles', model: 'Vario 160', year: 2023, extras: { brand: 'Honda' } }), null), 'Honda Vario 160');
+  assert.equal(modelQuery(submission({ description: 'Kamera Canon EOS M50\nmulus' }), null), 'Kamera Canon EOS M50');
 });

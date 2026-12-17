@@ -8,7 +8,7 @@ import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Text } from '@/components/ui/Text';
 import { estimatePrice } from '@/data/market/estimator';
-import { itemQuery } from '@/data/market/priceStats';
+import { itemQuery, modelQuery } from '@/data/market/priceStats';
 import { researchMarket } from '@/data/market/research';
 import { recognizeItem } from '@/data/recognition';
 import { applyRecognition, isUsable } from '@/data/recognitionMerge';
@@ -96,8 +96,8 @@ export default function ScanningScreen() {
       if (cancelled) return;
       advance(1);
 
-      const item = itemQuery(submission, isUsable(recognition) ? recognition : null);
-      const market = await researchMarket(item, submission.categoryId);
+      const usable = isUsable(recognition) ? recognition : null;
+      const market = await researchMarket(itemQuery(submission, usable), submission.categoryId, modelQuery(submission, usable));
       if (cancelled) return;
       advance(2);
 

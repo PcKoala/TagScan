@@ -126,6 +126,8 @@ export interface PriceResult {
   reference?: string;
   conditionSummary?: ConditionSummary;
   confidence: Confidence;
+  /** similar: too few listings of the exact variant, so other variants of the same model were used. Absent on older scans. */
+  match?: 'exact' | 'similar';
   listings: ComparableListing[];
   analysis: {
     /** Why these listings were chosen. */

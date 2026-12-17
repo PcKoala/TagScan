@@ -1,14 +1,14 @@
 // Unit tests for listing verification and variant rules. No network.
 //   npx deno@2 test supabase/functions/analyze-scan/research.test.ts
 import { assert, assertEquals } from 'jsr:@std/assert@1';
-import { conflictsWith, isSafeImageUrl, isSingleProductPage, isTemporary, parseRupiah, productLinks, productPhoto, searchMarket, stripMarkdown, timing, variantOf, verifyListings, type Page } from './research.ts';
+import { conflictsWith, emptyCounts, isSafeImageUrl, isSingleProductPage, isTemporary, parseRupiah, productLinks, productPhoto, searchMarket, stripMarkdown, timing, variantOf, verifyListings, type Page } from './research.ts';
 
 // No real waiting in tests.
 timing.retry503Ms = 0;
 timing.geminiBackoffMs = [0, 0];
 
 const TOKO = 'https://www.tokopedia.com/toko/iphone-13';
-const page = (text: string, url = TOKO): Page => ({ title: 'p', url, text });
+const page = (text: string, url = TOKO): Page => ({ title: '', url, text });
 const raw = (title: string, price_text: string, source = 0) => ({ source, title, price_text });
 const titles = (ls: { title: string }[]) => ls.map((l) => l.title);
 
@@ -232,12 +232,12 @@ const PRODUCT = 'https://www.tokopedia.com/tokoabc/iphone-13-128gb-second';
 const SEARCH = 'https://www.tokopedia.com/search?q=iphone+13';
 
 Deno.test('photo: one listing from a product page gets that page\'s first product photo', () => {
-  const out = verifyListings([raw('iPhone 13 128GB', 'Rp5.400.000')], [{ title: 'p', url: PRODUCT, text: 'Rp5.400.000', images: [LOGO, PHOTO] }]);
+  const out = verifyListings([raw('iPhone 13 128GB', 'Rp5.400.000')], [{ title: '', url: PRODUCT, text: 'Rp5.400.000', images: [LOGO, PHOTO] }]);
   assertEquals(out, [{ title: 'iPhone 13 128GB', price: 5_400_000, url: PRODUCT, imageUrl: PHOTO }]);
 });
 
 Deno.test('photo: none when the page yields several listings, even if only one survives', () => {
-  const pages: Page[] = [{ title: 'p', url: PRODUCT, text: 'Rp5.400.000 Rp5.500.000', images: [PHOTO] }];
+  const pages: Page[] = [{ title: '', url: PRODUCT, text: 'Rp5.400.000 Rp5.500.000', images: [PHOTO] }];
   const both = verifyListings([raw('iPhone 13 A', 'Rp5.400.000'), raw('iPhone 13 B', 'Rp5.500.000')], pages);
   assertEquals(both.map((l) => l.imageUrl), [undefined, undefined]);
   const oneVerified = verifyListings([raw('iPhone 13 A', 'Rp5.400.000'), raw('iPhone 13 B', 'Rp9.999.000')], pages);
@@ -248,7 +248,7 @@ Deno.test('photo: none when the page yields several listings, even if only one s
 Deno.test('photo: none from a search page, none without usable images', () => {
   const search = verifyListings([raw('iPhone 13', 'Rp5.400.000')], [{ title: 'p', url: SEARCH, text: 'Rp5.400.000', images: [PHOTO] }]);
   assertEquals(search[0].imageUrl, undefined);
-  const logoOnly = verifyListings([raw('iPhone 13', 'Rp5.400.000')], [{ title: 'p', url: PRODUCT, text: 'Rp5.400.000', images: [LOGO] }]);
+  const logoOnly = verifyListings([raw('iPhone 13', 'Rp5.400.000')], [{ title: '', url: PRODUCT, text: 'Rp5.400.000', images: [LOGO] }]);
   assert(!('imageUrl' in logoOnly[0]));
   const noImages = verifyListings([raw('iPhone 13', 'Rp5.400.000')], [page('Rp5.400.000', PRODUCT)]);
   assert(!('imageUrl' in noImages[0]));
@@ -259,7 +259,7 @@ Deno.test('photo: each product page keeps its own photo', () => {
   const PHOTO2 = 'https://images.tokopedia.net/img/cache/700/product-1/2026/2/1/other.jpg';
   const out = verifyListings(
     [raw('iPhone 13 A', 'Rp5.400.000', 0), raw('iPhone 13 B', 'Rp5.600.000', 1)],
-    [{ title: 'a', url: PRODUCT, text: 'Rp5.400.000', images: [PHOTO] }, { title: 'b', url: OTHER, text: 'Rp5.600.000', images: [PHOTO2] }],
+    [{ title: '', url: PRODUCT, text: 'Rp5.400.000', images: [PHOTO] }, { title: '', url: OTHER, text: 'Rp5.600.000', images: [PHOTO2] }],
   );
   assertEquals(out.map((l) => l.imageUrl), [PHOTO, PHOTO2]);
 });
@@ -322,13 +322,14 @@ const SEARCH_REPLY = (): [number, unknown] => [200, {
     title: 'Jual iPhone 13 128GB second',
     url: FIND,
     content: '',
-    raw_content: `[iPhone 13 128GB A Rp5.400.000](${LINKED}?extParam=1) [iPhone 13 128GB B Rp5.500.000](https://www.tokopedia.com/find/x) Rp5.600.000`,
+    raw_content: `[iPhone 13 128GB A Rp5.400.000](${LINKED}?extParam=1) [iPhone 13 128GB B Rp5.500.000](https://www.tokopedia.com/find/x) iPhone 13 128GB C Rp5.600.000`,
     images: [{ url: PHOTO }],
   }],
 }];
 const SEARCH_LISTINGS = [
   { source: 1, title: 'iPhone 13 128GB A', price_text: 'Rp5.400.000' },
   { source: 1, title: 'iPhone 13 128GB B', price_text: 'Rp5.500.000' },
+  { source: 1, title: 'iPhone 13 128GB C', price_text: 'Rp5.600.000' },
 ];
 
 Deno.test('searchMarket: follows a product link, extracts it, and only that listing gets a photo', async () => {
@@ -347,8 +348,10 @@ Deno.test('searchMarket: follows a product link, extracts it, and only that list
   assertEquals(calls, ['search', 'extract', 'gemini']);
   assert(prompt.includes('### Sumber 0 (halaman produk)'));
   assert(!prompt.includes('extParam'), 'URLs are stripped from the prompt text');
-  assertEquals(out.listings.map((l) => [l.url, l.imageUrl]), [[LINKED, PHOTO], [FIND, undefined], [FIND, undefined]]);
-  assertEquals(out.stats, { search_results: 1, links: 1, extract_ok: 1, extract_failed: 0, fallback: null, verified: 3, from_product_pages: 1, with_photo: 1, gemini_retries: 0, temporary: false, photo_only: false });
+  assertEquals(out.listings.map((l) => [l.url, l.imageUrl]), [[LINKED, PHOTO], [FIND, undefined], [FIND, undefined], [FIND, undefined]]);
+  const { exact, similar, ...rest } = out.stats;
+  assertEquals(rest, { search_results: 1, links: 1, extract_ok: 1, extract_failed: 0, fallback: null, verified: 4, from_product_pages: 1, with_photo: 1, gemini_retries: 0, temporary: false, photo_only: false, match: 'exact' });
+  assertEquals([exact.candidates, exact.verified, similar], [4, 4, null]);
 });
 
 Deno.test('searchMarket: /extract failing falls back to the search pages', async () => {
@@ -366,7 +369,7 @@ Deno.test('searchMarket: /extract failing falls back to the search pages', async
   });
   assertEquals(calls, ['search', 'extract', 'gemini']);
   assert(!prompt.includes('halaman produk'));
-  assertEquals(out.listings.length, 2);
+  assertEquals(out.listings.length, 3);
   assertEquals(out.stats.fallback, 'extract_error');
   assertEquals(out.stats.with_photo, 0);
 });
@@ -382,21 +385,21 @@ Deno.test('searchMarket: a failing combined Gemini call is retried with the sear
     out = await searchMarket('iPhone 13 128GB', 'electronics', KEYS);
   });
   assertEquals(calls, ['search', 'extract', 'gemini', 'gemini']);
-  assertEquals(out.listings.length, 2);
+  assertEquals(out.listings.length, 3);
   assertEquals(out.stats.fallback, 'combined_error');
 });
 
 Deno.test('searchMarket: no product links → no /extract call, same as before', async () => {
   let out!: Awaited<ReturnType<typeof searchMarket>>;
   const calls = await withFetch({
-    search: () => [200, { results: [{ title: 't', url: FIND, content: 'Rp5.400.000 Rp5.500.000', raw_content: 'no links here' }] }],
+    search: () => [200, { results: [{ title: 't', url: FIND, content: 'iPhone 13 128GB A Rp5.400.000 B Rp5.500.000 C Rp5.600.000', raw_content: 'no links here' }] }],
     gemini: () => [200, geminiReply(SEARCH_LISTINGS.map((l) => ({ ...l, source: 0 })))],
   }, async () => {
     out = await searchMarket('iPhone 13 128GB', 'electronics', KEYS);
   });
   assertEquals(calls, ['search', 'gemini']);
   assertEquals(out.stats.fallback, 'no_links');
-  assertEquals(out.listings.length, 2);
+  assertEquals(out.listings.length, 3);
 });
 
 // ---- Temporary errors, backoff and caching ------------------------------------------
@@ -452,7 +455,7 @@ Deno.test('searchMarket: still 503 after the backoff → search pages alone, mar
   assertEquals(out.stats.gemini_retries, 2);
   assertEquals(out.stats.fallback, 'combined_error');
   assertEquals(out.stats.temporary, true);
-  assertEquals(out.listings.length, 2);
+  assertEquals(out.listings.length, 3);
 });
 
 Deno.test('searchMarket: a non-temporary combined error falls back at once and may be cached', async () => {
@@ -521,4 +524,201 @@ Deno.test('searchMarket: with fewer than 3 photo listings, all listings are kept
   assertEquals(out.listings.length, 4);
   assertEquals(out.stats.photo_only, false);
   assertEquals(out.stats.with_photo, 2);
+});
+
+// ---- Rejection counts ------------------------------------------------------------------
+
+Deno.test('verifyListings counts every candidate and why it was rejected', () => {
+  const counts = emptyCounts();
+  const pages = [page('iPhone 13 128GB Rp5.400.000 Rp5.500.000 Rp5.600.000 Rp20.000.000 Rp 999 iCloud Rp5.000.000 256GB Rp6.000.000'), page('Rp5.400.000', 'https://scam.example/a/b')];
+  verifyListings(
+    [
+      raw('a', 'Rp5.400.000', 9), // incomplete: unknown source
+      raw('', 'Rp5.400.000'), // incomplete: no title
+      raw('iPhone 13 128GB', 'Rp7.777.000'), // price not on page
+      raw('iPhone 13 128GB', 'Rp 999'), // no usable price
+      raw('iPhone 13 128GB', 'Rp5.400.000', 1), // not a marketplace
+      raw('iPhone 13 128GB iCloud', 'Rp5.000.000'), // broken / locked
+      raw('iPhone 13 256GB', 'Rp6.000.000'), // other variant
+      raw('iPhone 13 128GB', 'Rp5.400.000'),
+      raw('iphone 13  128gb', 'Rp5.500.000'), // duplicate
+      raw('iPhone 13 128GB B', 'Rp5.600.000'),
+      raw('iPhone 13 128GB C', 'Rp20.000.000'), // outlier
+    ],
+    pages,
+    'iPhone 13 128GB',
+    'electronics',
+    'exact',
+    counts,
+  );
+  const { title_from_page: _a, title_unverified: _b, ...c } = counts;
+  assertEquals(c, {
+    candidates: 11, incomplete: 2, price_not_on_page: 1, no_price: 1, not_marketplace: 1, broken_or_locked: 1,
+    other_variant: 1, duplicate: 1, outlier: 1, verified: 2,
+  });
+});
+
+// ---- Similar mode ------------------------------------------------------------------------
+
+Deno.test('similar mode: storage, RAM, year and iBox/ex-inter may differ; the tier may not', () => {
+  const item = variantOf('Apple iPhone 13 128GB iBox');
+  assert(!conflictsWith(item, variantOf('iPhone 13 256GB ex-inter'), 'similar'));
+  assert(!conflictsWith(item, variantOf('iPhone 13 128GB/256GB'), 'similar'));
+  assert(conflictsWith(item, variantOf('iPhone 13 Pro 128GB'), 'similar'));
+  assert(conflictsWith(item, variantOf('iPhone 13 mini'), 'similar'));
+  assert(conflictsWith(variantOf('iPhone 13 Pro'), variantOf('iPhone 13 Pro Max 128GB'), 'similar'));
+  assert(conflictsWith(item, variantOf('iPhone 13 256GB'), 'exact'));
+});
+
+Deno.test('similar mode in verifyListings: keeps other variants, still drops other tiers and broken items, tags listings', () => {
+  const pages = [page('Rp5.400.000 Rp6.100.000 Rp5.200.000 Rp7.900.000 Rp5.000.000')];
+  const out = verifyListings(
+    [
+      raw('iPhone 13 256GB', 'Rp6.100.000'),
+      raw('iPhone 13 128GB inter', 'Rp5.200.000'),
+      raw('iPhone 13 128GB', 'Rp5.400.000'),
+      raw('iPhone 13 Pro 128GB', 'Rp7.900.000'),
+      raw('iPhone 13 128GB iCloud locked', 'Rp5.000.000'),
+    ],
+    pages,
+    'iPhone 13 128GB iBox',
+    'electronics',
+    'similar',
+  );
+  assertEquals(titles(out), ['iPhone 13 256GB', 'iPhone 13 128GB inter', 'iPhone 13 128GB']);
+  assert(out.every((l) => l.similar === true));
+  assert(verifyListings([raw('iPhone 13 128GB', 'Rp5.400.000')], pages).every((l) => !('similar' in l)));
+});
+
+// ---- Real listing titles ---------------------------------------------------------------
+
+Deno.test('title: kept when on the page, else a product page\'s own title, else kept and counted', () => {
+  const counts = emptyCounts();
+  const onPage = verifyListings([raw('MSI GF65 Thin 9SD 16/512', 'Rp7.500.000')], [page('MSI GF65 Thin 9SD 16/512 Rp7.500.000')], '', '', 'exact', counts);
+  assertEquals(onPage[0].title, 'MSI GF65 Thin 9SD 16/512');
+  const renamed = verifyListings(
+    [raw('MSI GF65 Thin', 'Rp7.500.000')], // the model wrote the item's name
+    [{ title: 'Jual MSI GF65 9SD i7 RTX2060 16GB | Tokopedia', url: TOKO, text: 'Harga Rp7.500.000' }],
+    '', '', 'exact', counts,
+  );
+  assertEquals(renamed[0].title, 'MSI GF65 9SD i7 RTX2060 16GB');
+  const searchPage = verifyListings([raw('MSI GF65 Thin', 'Rp7.500.000')], [{ title: 'Jual Gf65 Murah', url: FIND, text: 'Rp7.500.000' }], '', '', 'exact', counts);
+  assertEquals(searchPage[0].title, 'MSI GF65 Thin');
+  assertEquals([counts.title_from_page, counts.title_unverified], [1, 1]);
+});
+
+Deno.test('title: the page title is checked by the broken/locked and variant filters too', () => {
+  const out = verifyListings(
+    [raw('iPhone 13 128GB', 'Rp5.400.000')],
+    [{ title: 'Jual iPhone 13 128GB iCloud | Tokopedia', url: TOKO, text: 'Rp5.400.000' }],
+    'iPhone 13 128GB',
+    'electronics',
+  );
+  assertEquals(out, []);
+});
+
+// ---- Two-step search --------------------------------------------------------------------
+
+const exactOnly = [{ source: 0, title: 'MSI GF65 Thin 8/512', price_text: 'Rp7.200.000' }];
+const looseReply = [
+  { source: 0, title: 'MSI GF65 Thin 8/512', price_text: 'Rp7.200.000' },
+  { source: 1, title: 'MSI GF65 Thin 16/512', price_text: 'Rp7.900.000' },
+  { source: 1, title: 'MSI GF65 Thin 8/256 2019', price_text: 'Rp6.800.000' },
+  { source: 1, title: 'MSI GF65 Thin 16/1TB', price_text: 'Rp8.300.000' },
+];
+const gfSearch = (query: string): [number, unknown] => [200, {
+  results: query.includes('8/512')
+    ? [{ title: '', url: 'https://www.tokopedia.com/find/gf65-8-512', content: 'MSI GF65 Thin 8/512 Rp7.200.000', raw_content: '' }]
+    : [{ title: '', url: 'https://www.tokopedia.com/find/gf65', content: 'MSI GF65 Thin 16/512 Rp7.900.000 MSI GF65 Thin 8/256 2019 Rp6.800.000 MSI GF65 Thin 16/1TB Rp8.300.000', raw_content: '' }],
+}];
+
+/** Fake fetch that also passes the Tavily query to the search route. */
+async function withSearchFetch(search: (q: string) => [number, unknown], gemini: (prompt: string) => [number, unknown], run: () => Promise<void>) {
+  const real = globalThis.fetch;
+  const calls: string[] = [];
+  globalThis.fetch = ((url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    let reply: [number, unknown];
+    if (url.includes('/search')) {
+      calls.push(`search:${body.query}`);
+      reply = search(body.query);
+    } else {
+      calls.push('gemini');
+      reply = gemini(body.contents[0].parts[0].text);
+    }
+    return Promise.resolve(new Response(JSON.stringify(reply[1]), { status: reply[0] }));
+  }) as typeof fetch;
+  try {
+    await run();
+  } finally {
+    globalThis.fetch = real;
+  }
+  return calls;
+}
+
+Deno.test('two-step: under 3 exact listings → brand + model search and a similar-variant prompt', async () => {
+  const prompts: string[] = [];
+  let out!: Awaited<ReturnType<typeof searchMarket>>;
+  const calls = await withSearchFetch(gfSearch, (p) => {
+    prompts.push(p);
+    return [200, geminiReply(prompts.length === 1 ? exactOnly : looseReply)];
+  }, async () => {
+    out = await searchMarket('MSI GF65 Thin 8/512', 'electronics', KEYS, 'MSI GF65 Thin');
+  });
+  assertEquals(calls, ['search:harga MSI GF65 Thin 8/512 bekas second', 'gemini', 'search:harga MSI GF65 Thin bekas second', 'gemini']);
+  assert(!prompts[0].includes('MODEL YANG SAMA'));
+  assert(prompts[1].includes('MODEL YANG SAMA') && prompts[1].includes('Tipe (Pro, Pro Max, Plus, mini, Ultra, FE) harus sama'));
+  assertEquals(out.stats.match, 'similar');
+  assertEquals(out.listings.length, 4);
+  assert(out.listings.every((l) => l.similar === true));
+  assertEquals(titles(out.listings), looseReply.map((l) => l.title)); // real titles, not renamed to the item
+  assertEquals(out.stats.exact.verified, 1);
+  assertEquals(out.stats.similar?.search, 'ok');
+  assertEquals(out.stats.similar?.verified, 4);
+});
+
+Deno.test('two-step: no second step when the exact step has 3+ listings', async () => {
+  let out!: Awaited<ReturnType<typeof searchMarket>>;
+  const calls = await withSearchFetch(
+    () => [200, { results: [{ title: '', url: FIND, content: 'iPhone 13 128GB A Rp5.400.000 B Rp5.500.000 C Rp5.600.000', raw_content: '' }] }],
+    () => [200, geminiReply(SEARCH_LISTINGS.map((l) => ({ ...l, source: 0 })))],
+    async () => {
+      out = await searchMarket('iPhone 13 128GB', 'electronics', KEYS, 'Apple iPhone 13');
+    },
+  );
+  assertEquals(calls.length, 2);
+  assertEquals(out.stats.match, 'exact');
+  assertEquals(out.stats.similar, null);
+});
+
+Deno.test('two-step: same query → no extra search; a failing second step keeps the exact listings, temporary', async () => {
+  let n = 0;
+  let out!: Awaited<ReturnType<typeof searchMarket>>;
+  const calls = await withSearchFetch(gfSearch, () => (++n === 1 ? [200, geminiReply(exactOnly)] : [503, { error: 'busy' }]), async () => {
+    out = await searchMarket('MSI GF65 Thin 8/512', 'electronics', KEYS, 'msi gf65 thin 8/512');
+  });
+  assertEquals(calls.filter((c) => c.startsWith('search')).length, 1);
+  assertEquals(out.stats.match, 'exact');
+  assertEquals(out.listings.length, 1);
+  assertEquals(out.stats.similar?.search, 'none');
+  assertEquals(out.stats.temporary, true);
+});
+
+Deno.test('two-step: a failing model search still runs the similar step on the first pages', async () => {
+  const prompts: string[] = [];
+  let out!: Awaited<ReturnType<typeof searchMarket>>;
+  await withSearchFetch(
+    (q) => (q.includes('8/512') ? gfSearch(q) : [500, { error: 'down' }]),
+    (p) => {
+      prompts.push(p);
+      return [200, geminiReply(exactOnly)];
+    },
+    async () => {
+      out = await searchMarket('MSI GF65 Thin 8/512', 'electronics', KEYS, 'MSI GF65 Thin');
+    },
+  );
+  assertEquals(prompts.length, 2);
+  assertEquals(out.stats.similar?.search, 'error');
+  assertEquals(out.stats.temporary, true);
+  assertEquals(out.stats.match, 'exact'); // the similar step found no more than the exact one
 });
