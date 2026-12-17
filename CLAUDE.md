@@ -2,7 +2,7 @@
 
 TagScan is a **mobile app** (Expo / React Native, iOS-first, Android supported) that estimates the secondhand value of an item: photo → category → description and defects → price reference. Slogan: "Scan. Compare. Know."
 It gives a **price reference, never a guaranteed price**, and it is **not a marketplace** (no buying or selling).
-Price estimates are still **mock / simulated** (no AI or marketplace APIs). **Supabase** is live: email auth (login on demand), profiles/preferences sync, and **scans stored per user in `public.scans` + private `scan-photos` bucket**, created only by the `analyze-scan` Edge Function.
+Price estimates use **real listings** found online (`analyze-scan` action `research`: Tavily + Gemini); no demo prices. **Supabase** is live: email auth (login on demand), profiles/preferences sync, and **scans stored per user in `public.scans` + private `scan-photos` bucket**, created only by the `analyze-scan` Edge Function.
 
 More detail: `docs/ARCHITECTURE.md` (decisions) and `AGENTS.md` (Expo rules: use `npx expo install`, never edit `ios/` or `android/`).
 
@@ -33,7 +33,7 @@ src/components/ui/       Text, Button, Card, Input, Chip, Badge, IconButton, Emp
                          SectionHeader, ListGroup/ListRow, Toast, GradientFill, PressableScale
 src/components/{brand,layout,navigation,dashboard,scan,result,profile,motion}/
 src/domain/              categories/ (configs + types), scan.ts (ScanRecord, PriceResult, ItemSubmission)
-src/data/                scanRepository.ts → supabaseScanRepository.ts (cloud, per user), localScanStore.ts (interface + legacy cleanup), profileRepository/profileSync, mockScans.ts (unused), market/ (catalog, conditionRules, estimator)
+src/data/                scanRepository.ts → supabaseScanRepository.ts (cloud, per user), localScanStore.ts (interface + legacy cleanup), profileRepository/profileSync, market/ (research, priceStats, conditionRules, estimator)
 supabase/                migrations/ (deployed), functions/analyze-scan (deployed), config.toml, tests/ (pgTAP, local only)
 src/state/               AuthContext (session, signIn/signUp/signOut, pendingHref), ScanDraftContext, PreferencesContext
 src/hooks/               useScans/useScan, useRequireAuth (login on demand), useResponsive (width, textWidth, gutter)
@@ -55,10 +55,10 @@ src/lib/                 supabase (client), uploadScanPhotos (≤1600 px JPEG �
 - **History**: filters by category, grouped by date, swipe right to delete (5 s Undo). **Saved**: the same list, filtered. **Profile**: name and email, notifications, default category, reset (AsyncStorage).
 
 ## Key decisions
-- **Categories are config** (`domain/categories/*`: `itemForm`, `productTypes`, `research`). Adding one = a new file + register in `index.ts` (+ optional baselines in `data/market/catalog.ts`).
+- **Categories are config** (`domain/categories/*`: `itemForm`, `productTypes`, `research`). Adding one = a new file + register in `index.ts`.
 - The category is **chosen by the user and never inferred**. The estimator matches only within it.
 - Screens use `scanRepository` / `PriceEstimator` interfaces only, so real backend or AI can drop in.
-- Mock data is clearly labelled as simulated. **Never invent marketplace URLs.**
+- **Never invent prices or marketplace URLs.** Old simulated scans keep their demo labels.
 - `ScanDraft.id` = record id. Re-runs upsert, so History gets no duplicates.
 - **Logo** is the original box illustration. `assets/images/logo.png` is a transparent cut-out of `logo.jpg` (only the flat backdrop connected to the edge removed). Shown via `LogoMark`/`Logo` with `contain`. Never redraw it. App icons are generated from it.
 - **Animated intro** (`components/brand/AnimatedSplash.tsx`) plays over Home on every cold start (~2.7 s, blue `#60A5FA`): pop → shrink → keyframe bounce → hold → a circle in `colors.background` grows from the centre over the whole screen. Hands over from the native splash (same blue, same tiny logo).
@@ -71,10 +71,12 @@ src/lib/                 supabase (client), uploadScanPhotos (≤1600 px JPEG �
 ## Status
 **Done:** design system, Home, Choose Category, camera and upload, review, Item Description (category-driven), infinity loading, mock estimator, Result, Save, History, Saved, Profile/Settings, responsive and Dynamic Type handling, Supabase schema (Cloud), email auth with guest mode, cloud scan history (A/B isolation verified 39/39 + Stage A 11/11, 2026-11-26), preferences sync to `profiles` (Reset Preferences manually verified on Expo Go iOS + DB, 2026-11-26).
 **Pending / known issues:**
-- Item Description "+" adds up to 5 extra photos from the library (multi-select). Recognition is text-only (the photo isn't analyzed).
+- Item Description "+" adds up to 5 extra photos from the library (multi-select). Gemini identifies the item from the photos (`action: recognize`).
 - The notifications toggle only stores the setting.
 - Not yet verified on a physical iPhone by the assistant (web screenshots only).
-- Scan creation: app uploads photos (`{uid}/{client_ref}/{photo}.jpg`), runs the mock estimator **in the app**, then calls `analyze-scan` (token-verified user → `claim_scan` → photo existence check → `finish_scan`; forces `simulated:true`, strips listing URLs). Next: move analysis into the function with Gemini (key server-side only).
+- Price research: `research` returns verified listings (price text must be on the source page; URLs from Tavily only), cached 7 days in `market_cache`; daily limits per user in `api_usage` (research 15, recognize 30). Fewer than 3 listings = no estimate. Secrets: `TAVILY_API_KEY`, `GEMINI_API_KEY`.
+- Scan creation: upload photos → recognize → research → estimate in the app → `analyze-scan` (`claim_scan` → `finish_scan`; keeps URLs only for known marketplaces).
+- Listings are asking prices, often from Tokopedia search pages.
 - Test scans of the test accounts are soft-deleted; their 3 photos stay in Storage until a purge/orphan clean-up job exists (needs service role; not built). Old device-only scan stores (`tagscan.scans.v2.*`) are no longer read.
 - No password reset yet.
-- Future phases: real AI recognition, live marketplace research (Tokopedia first).
+- Next: verify on device; separate iBox / ex-inter and storage variants better.

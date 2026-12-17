@@ -2,13 +2,13 @@ import type { ItemSubmission, ScanRecord } from '@/domain/scan';
 
 /**
  * Pure rules for combining Gemini's photo recognition with the user's input and
- * the (still simulated) price estimate. No React / Supabase imports, so it can
+ * the price estimate. No React / Supabase imports, so it can
  * be unit-tested directly.
  *
  *   • The category is the user's choice. Recognition never changes it.
  *   • What the user typed wins over what Gemini guessed (model, year).
  *   • Recognition only counts when it's confident enough and matches the category.
- *   • Everything is labelled: AI-identified item, simulated prices.
+ *   • AI-identified items are labelled as such.
  */
 
 export interface Recognition {
@@ -30,25 +30,6 @@ export const MIN_CONFIDENCE = 0.5;
 
 export const isUsable = (r: Recognition | null | undefined): boolean =>
   !!r && r.matchesCategory && r.confidence >= MIN_CONFIDENCE && r.name.trim() !== '';
-
-/**
- * The text the mock estimator matches against: the user's words plus what the
- * photo showed, so a photo of an iPhone finds the iPhone reference price even
- * if the description is vague. Only used for estimating; the stored submission
- * stays exactly what the user entered.
- */
-export function enrichForEstimate(submission: ItemSubmission, r: Recognition | null): ItemSubmission {
-  if (!r || !isUsable(r)) return submission;
-  const recognized = [r.brand, r.name, r.model].filter(Boolean).join(' ');
-  const extras = { ...(submission.extras ?? {}) };
-  if (r.storage && extras.storage === undefined) extras.storage = r.storage;
-  if (r.brand && extras.brand === undefined) extras.brand = r.brand;
-  return {
-    ...submission,
-    description: [submission.description, recognized].filter((s) => s.trim()).join(' '),
-    extras,
-  };
-}
 
 const pct = (n: number) => `${Math.round(n * 100)}%`;
 

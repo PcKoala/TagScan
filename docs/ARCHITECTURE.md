@@ -60,14 +60,15 @@ src/
     - `camera` → `review` → `details` → `scanning` → `result` follow.
     - `details` (Item Description) renders from the selected category's `itemForm`: shared fields plus its own optional `extraFields`, placeholders and defect shortcuts.
 
-    The category is stored in the scan draft and on `ItemSubmission.categoryId`. The estimator only matches products and baselines inside that category and never infers it.
-    To add a category: add a config in `domain/categories/` (with `itemForm`), register it in `index.ts`, and optionally add baselines in `data/market/catalog.ts`. Choose Category, History filters and Profile pick it up automatically.
-12. **Mock market research.** `data/market/` contains:
-    - `catalog.ts`: demo reference prices for about 30 popular products, plus category baselines.
+    The category is stored in the scan draft and on `ItemSubmission.categoryId`. The estimator only uses listings researched inside that category and never infers it.
+    To add a category: add a config in `domain/categories/` (with `itemForm`), register it in `index.ts`. Choose Category, History filters and Profile pick it up automatically.
+12. **Market research.** `data/market/` contains:
+    - `research.ts`: calls `analyze-scan` action `research` (Tavily search + Gemini extraction, prices verified against the source text, 7-day cache).
+    - `priceStats.ts`: range / average / recommended from the verified listings.
     - `conditionRules.ts`: transparent keyword rules (English and Indonesian) that turn the defects text into a price multiplier.
-    - `estimator.ts`: the `PriceEstimator` interface. It matches the text, adjusts for storage or year, and generates *simulated* Tokopedia-first listings.
+    - `estimator.ts`: the `PriceEstimator` interface, built on the researched listings.
 
-    Listings carry `simulated: true` and **no URLs**: we never invent marketplace links. Items that aren't in the catalog fall back to a category baseline flagged as limited data. A real API replaces `mockPriceEstimator` behind the same interface.
+    We never invent prices or marketplace URLs: URLs come only from search results. Fewer than 3 verified listings means no estimate.
 13. **Persistence.** `data/scanRepository.ts` stores completed scans and saved flags on the device (AsyncStorage) on top of the seed demo history.
     - `upsert` is keyed by the draft id, so re-running a scan never duplicates it.
     - `setSaved` refuses to save a second copy of the same item.

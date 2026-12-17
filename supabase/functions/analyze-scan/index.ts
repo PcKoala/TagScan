@@ -9,12 +9,11 @@
 //   3. Check that every photo really exists in the user's Storage folder.
 //   4. finish_scan(): stores identity + result for this request only.
 //
-// Phase 2 (now): the app's MOCK estimator produces identity/result; this
-// function stores it, forcing `simulated: true` and stripping listing URLs
-// (TagScan never invents marketplace URLs). Gemini will replace the client
-// estimate here later, server-side, so the API key never reaches the app.
+// Other actions: "recognize" (Gemini reads the photos) and "research" (real
+// marketplace prices). Both keys stay server-side and both have a daily limit.
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { callGemini, toBase64 } from './gemini.ts';
+import { isMarketUrl, searchMarket, type Listing } from './research.ts';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -32,13 +31,14 @@ const fail = (status: number, error: string, message: string) => json(status, { 
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-/** Simulated data must say so, and must never carry a marketplace URL. */
+/** Listing URLs are only kept for known marketplaces; simulated data never carries one. */
 function sanitizeResult(result: Record<string, unknown>) {
+  const simulated = result.simulated === true;
   const listings = Array.isArray(result.listings) ? result.listings : [];
   return {
     ...result,
-    simulated: true,
-    listings: listings.filter(isObject).map(({ url: _url, ...rest }) => ({ ...rest, simulated: true })),
+    simulated,
+    listings: listings.filter(isObject).map(({ url, ...rest }) => ({ ...rest, ...(!simulated && isMarketUrl(url) ? { url } : {}) })),
   };
 }
 
@@ -48,8 +48,47 @@ function sanitizeResult(result: Record<string, unknown>) {
 // changed; Gemini only says whether the photo seems to match it. The API key
 // lives only in this function's secrets (GEMINI_API_KEY), never in the app.
 
-// Only Storage downloads are needed here.
-type Admin = { storage: ReturnType<typeof createClient>["storage"] };
+// deno-lint-ignore no-explicit-any
+type Admin = any;
+
+const DAILY_LIMIT = { recognize: 30, research: 15 };
+const CACHE_DAYS = 7;
+
+/** True while the user is under today's limit (counts this call). */
+async function underLimit(admin: Admin, userId: string, kind: keyof typeof DAILY_LIMIT): Promise<boolean> {
+  const { data, error } = await admin.rpc('claim_api_call', { p_user_id: userId, p_kind: kind, p_limit: DAILY_LIMIT[kind] });
+  if (error) console.error('claim_api_call', error);
+  return data === true;
+}
+
+async function research(admin: Admin, userId: string, body: Record<string, unknown>) {
+  const item = clip(body.item, 120).replace(/[<>\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const category = body.category_id;
+  if (item.length < 3 || typeof category !== 'string' || !CATEGORIES.has(category)) {
+    return fail(400, 'invalid_input', 'Describe the item first.');
+  }
+  const key = `${category}|${item.toLowerCase()}`;
+  const since = new Date(Date.now() - CACHE_DAYS * 86_400_000).toISOString();
+  const { data: cached } = await admin.from('market_cache').select('listings, fetched_at').eq('query_key', key).gte('fetched_at', since).maybeSingle();
+  if (cached) return json(200, { ok: true, listings: cached.listings, retrieved_at: cached.fetched_at });
+
+  const tavily = Deno.env.get('TAVILY_API_KEY');
+  const gemini = Deno.env.get('GEMINI_API_KEY');
+  if (!tavily || !gemini) return fail(503, 'research_unavailable', 'Price search is not configured yet.');
+  if (!(await underLimit(admin, userId, 'research'))) return fail(429, 'rate_limited', 'Daily price search limit reached. Try again tomorrow.');
+
+  let listings: Listing[];
+  try {
+    listings = await searchMarket(item, { tavily, gemini, model: Deno.env.get('GEMINI_MODEL') || 'gemini-3.5-flash-lite' });
+  } catch (e) {
+    console.error('research', String(e));
+    return fail(502, 'research_failed', 'Price search is unavailable right now. Try again in a moment.');
+  }
+  const retrieved_at = new Date().toISOString();
+  // Empty results are not cached, so the next try searches again.
+  if (listings.length) await admin.from('market_cache').upsert({ query_key: key, listings, fetched_at: retrieved_at });
+  return json(200, { ok: true, listings, retrieved_at });
+}
 
 const MAX_RECOGNITION_PHOTOS = 3;
 
@@ -78,6 +117,8 @@ async function recognize(admin: Admin, userId: string, body: Record<string, unkn
     if (error || !data) return fail(400, 'invalid_input', 'Upload the photos before scanning.');
     images.push({ inlineData: { mimeType: 'image/jpeg', data: toBase64(new Uint8Array(await data.arrayBuffer())) } });
   }
+
+  if (!(await underLimit(admin, userId, 'recognize'))) return fail(429, 'rate_limited', 'Daily photo recognition limit reached.');
 
   const category = submission.categoryId;
   const prompt = [
@@ -145,6 +186,7 @@ Deno.serve(async (req) => {
     return fail(400, 'invalid_input', 'Invalid JSON.');
   }
   if (body.action === 'recognize') return recognize(admin, user.id, body);
+  if (body.action === 'research') return research(admin, user.id, body);
 
   const { client_ref, request_id, submission, photo_paths, identity, condition, result } = body;
   if (typeof client_ref !== 'string' || !REF_RE.test(client_ref)) return fail(400, 'invalid_input', 'Invalid scan id.');
@@ -224,7 +266,7 @@ Deno.serve(async (req) => {
     return fail(400, 'invalid_input', 'Upload the photos before scanning.');
   }
 
-  // 5. Store the (simulated) result for this request only.
+  // 5. Store the result for this request only.
   const { data: finished, error: finishError } = await admin.rpc('finish_scan', {
     p_user_id: user.id,
     p_client_ref: client_ref,

@@ -7,9 +7,11 @@ import { InfinityLoader } from '@/components/motion/InfinityLoader';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Text } from '@/components/ui/Text';
-import { mockPriceEstimator } from '@/data/market/estimator';
+import { estimatePrice } from '@/data/market/estimator';
+import { itemQuery } from '@/data/market/priceStats';
+import { researchMarket } from '@/data/market/research';
 import { recognizeItem } from '@/data/recognition';
-import { applyRecognition, enrichForEstimate } from '@/data/recognitionMerge';
+import { applyRecognition, isUsable } from '@/data/recognitionMerge';
 import { scanRepository, ScanSaveError } from '@/data/scanRepository';
 import { useAuth } from '@/state/AuthContext';
 import { useScanDraft } from '@/state/ScanDraftContext';
@@ -30,13 +32,13 @@ const ease = (t: number) => 1 - Math.pow(1 - t, 1.7);
 /**
  * Scan step 4: Scanning.
  * Uploads the photos, has Gemini (server-side, in analyze-scan) identify the
- * item, then runs the SIMULATED price estimate, while showing ~5.5–7.5 s of
- * staged progress. Then it
+ * item and search real marketplace listings, while showing staged progress
+ * (at least ~5.5–7.5 s; a fresh search can take longer). Then it
  * saves the scan to the user's account (photos to Storage, the row through the
  * analyze-scan Edge Function) and replaces itself with the Result screen.
  * If saving fails, it says why and offers Try again.
  * If recognition is unavailable the scan still completes from the description.
- * No live marketplace is called yet, and the screen says so.
+ * With too few listings there is no estimate (no made-up prices).
  */
 export default function ScanningScreen() {
   const draft = useScanDraft();
@@ -65,7 +67,12 @@ export default function ScanningScreen() {
       const userId = userIdRef.current;
       if (!userId) throw new ScanSaveError('unauthorized', 'Sign in to scan.');
       const { recognition, unavailable } = await recognizeItem({ userId, clientRef: id, photos, submission });
-      const estimated = await mockPriceEstimator.estimate({ id, submission: enrichForEstimate(submission, recognition), photos });
+      const item = itemQuery(submission, isUsable(recognition) ? recognition : null);
+      const market = await researchMarket(item, submission.categoryId);
+      const estimated = estimatePrice({ id, submission, photos, market });
+      if (!estimated) {
+        throw new ScanSaveError('no_data', 'Not enough real listings for this item. Add the exact model, then scan again.');
+      }
       return applyRecognition(estimated, submission, recognition, unavailable);
     })();
     work.catch(() => {}); // handled below once the progress finishes
@@ -108,7 +115,7 @@ export default function ScanningScreen() {
   return (
     <Screen edges={['top', 'bottom']} scroll={false} contentStyle={styles.column}>
       <View style={styles.top}>
-        <Badge label="AI photo recognition · simulated prices" tone="neutral" icon={Sparkles} />
+        <Badge label="AI photo recognition · live price search" tone="neutral" icon={Sparkles} />
       </View>
 
       <View style={styles.center}>
@@ -145,7 +152,7 @@ export default function ScanningScreen() {
 
       <View style={styles.bottom}>
         <Text variant="caption" color="textMuted" align="center" style={styles.disclaimer}>
-          Gemini AI identifies your item from the photo. Prices and listings are simulated demo data; no live marketplace is used yet.
+          Gemini AI identifies your item from the photo. Prices come from listings found online right now. A first search can take up to a minute.
         </Text>
         {error && (
           <View style={styles.error} accessibilityRole="alert" accessibilityLiveRegion="polite">
